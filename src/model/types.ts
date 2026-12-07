@@ -216,6 +216,34 @@ export interface SimulationSettings {
   /** kg CO₂ per kWh */
   electricityCo2: number
   gasCo2: number
+  /** what drives the Year view: typical climate profile or loaded real weather */
+  climateSource: 'profile' | 'weather'
+  /** real hourly weather (imported EPW file or downloaded), if loaded */
+  weather: WeatherData | null
+  /** drive the short run with the loaded weather instead of the design day */
+  scenarioWeather: boolean
+  /** day of the year (0 = 1 Jan) the short run starts on when using loaded weather */
+  scenarioStartDay: number
+}
+
+/** One year of hourly weather (8760 values per series, starting 1 January 00:00). */
+export interface WeatherData {
+  name: string
+  source: 'open-meteo' | 'epw'
+  /** calendar year, or null for typical-year files (TMY) */
+  year: number | null
+  latitude: number
+  longitude: number
+  /** time zone of the series' clock, hours east of UTC (clock = UTC + timezone) */
+  timezone: number
+  /** air temperature, °C */
+  temp: number[]
+  /** global horizontal, direct normal and diffuse horizontal irradiance, W/m² (mean over the hour) */
+  ghi: number[]
+  dni: number[]
+  dhi: number[]
+  /** monthly ground temperature, °C, when the source provides it */
+  ground?: number[]
 }
 
 export interface HeatingSchedule {

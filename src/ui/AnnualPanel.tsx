@@ -31,25 +31,44 @@ export function AnnualBar() {
   const stale = useAnnualStore((s) => s.house) !== useStore((s) => s.house)
   const profile = useStore((s) => s.house.simulation.climateProfile)
   const offset = useStore((s) => s.house.simulation.climateOffset)
+  const weather = useStore((s) => s.house.simulation.weather)
+  const useWeather = useStore((s) => s.house.simulation.climateSource === 'weather') && !!weather
   const update = useStore((s) => s.updateSimulation)
+  const setTab = useStore((s) => s.setPanelTab)
   return (
     <>
       <label className="annual-climate">
         <span>Climate</span>
         <select
-          value={profile}
+          value={useWeather ? '__weather' : profile}
           onChange={(e) => {
+            if (e.target.value === '__weather') return update({ climateSource: 'weather' })
+            if (e.target.value === '__load') {
+              setTab('simulation')
+              return update({ climateSource: 'weather' })
+            }
             const p = CLIMATE_PROFILES.find((x) => x.id === e.target.value)
-            update({ climateProfile: e.target.value, ...(p ? { latitude: p.latitude } : {}) })
+            update({ climateSource: 'profile', climateProfile: e.target.value, ...(p ? { latitude: p.latitude } : {}) })
           }}
         >
-          {CLIMATE_PROFILES.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
+          <optgroup label="Typical climate">
+            {CLIMATE_PROFILES.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </optgroup>
+          <optgroup label="Real weather">
+            {weather ? (
+              <option value="__weather">
+                {weather.name} · {weather.year ?? 'typical year'}
+              </option>
+            ) : (
+              <option value="__load">Load real weather…</option>
+            )}
+          </optgroup>
         </select>
-        {offset !== 0 && <span className="annual-climate__offset">{offset > 0 ? `+${offset}` : offset} K</span>}
+        {!useWeather && offset !== 0 && <span className="annual-climate__offset">{offset > 0 ? `+${offset}` : offset} K</span>}
       </label>
       <div className="dock__spacer" />
       <div className="annual-status">
@@ -60,7 +79,7 @@ export function AnnualBar() {
         ) : status === 'error' ? (
           <span className="text-warn">Simulation failed</span>
         ) : result ? (
-          <span>1 Jan – 31 Dec · {result.ms < 1000 ? `${Math.round(result.ms)} ms` : `${(result.ms / 1000).toFixed(1)} s`}</span>
+          <span>{useWeather && weather?.year ? weather.year : '1 Jan – 31 Dec'} · {result.ms < 1000 ? `${Math.round(result.ms)} ms` : `${(result.ms / 1000).toFixed(1)} s`}</span>
         ) : null}
       </div>
     </>

@@ -56,6 +56,10 @@ export const DEFAULT_SIMULATION: SimulationSettings = {
   climateOffset: 0,
   electricityCo2: 0.3,
   gasCo2: 0.2,
+  climateSource: 'profile',
+  weather: null,
+  scenarioWeather: false,
+  scenarioStartDay: 15,
 }
 
 /** Presets shown in the wall inspector. */

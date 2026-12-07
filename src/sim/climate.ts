@@ -1,6 +1,7 @@
 import type { SimulationSettings } from '../model/types'
 import { outsideTemperature } from './physics'
 import { startDayOfYear, sunPosition, type SunState } from './solar'
+import { weatherClimate } from './weather'
 
 /** Weather the thermal network is driven by, as functions of hours since the run started. */
 export interface Climate {
@@ -9,8 +10,9 @@ export interface Climate {
   sun(hour: number): SunState
 }
 
-/** The short run: one repeating design day from the Climate tab settings. */
+/** The short run: one repeating design day from the Climate tab settings, or a stretch of the loaded weather. */
 export function scenarioClimate(s: SimulationSettings): Climate {
+  if (s.scenarioWeather && s.weather) return weatherClimate(s.weather, Math.max(0, Math.min(364, Math.round(s.scenarioStartDay))) * 24)
   const doy0 = startDayOfYear(s.month)
   return {
     outside: (h) => outsideTemperature(s.outsideMean, s.outsideSwing, h),
@@ -105,18 +107,14 @@ function mulberry32(seed: number) {
   }
 }
 
-export interface AnnualClimate extends Climate {
-  /** daily mean outside temperature, °C (365) */
-  dailyMean: Float32Array
-}
-
 /**
  * A synthetic year: monthly normals interpolated day by day, plus
  * persistent day-to-day weather (cold spells, mild spells, cloudy and
  * sunny days) from a seeded random walk. Hour 0 is 1 January, 00:00;
  * negative hours wrap to late December for spin-up.
  */
-export function annualClimate(s: SimulationSettings): AnnualClimate {
+export function annualClimate(s: SimulationSettings): Climate {
+  if (s.climateSource === 'weather' && s.weather) return weatherClimate(s.weather)
   const p = climateProfile(s.climateProfile)
   const rnd = mulberry32(20240607)
   const gauss = () => {
@@ -153,7 +151,6 @@ export function annualClimate(s: SimulationSettings): AnnualClimate {
     return a + (b - a) * f
   }
   return {
-    dailyMean: mean,
     outside: (h) => {
       const d = dayOf(h)
       return meanAt(h) - swing[d] * Math.cos((2 * Math.PI * (h - 4)) / 24)

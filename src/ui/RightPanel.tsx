@@ -6,6 +6,7 @@ import { DEFAULT_UFH, DOOR_PRESETS, FLOOR_COVERINGS, THERMAL_MASS_PRESETS, VENTI
 import { add, clampOpeningOffset, scale, sub, wallLength } from '../model/geometry'
 import { compassLabel, planAzimuth } from '../sim/solar'
 import { CLIMATE_PROFILES, typicalMonth } from '../sim/climate'
+import { WeatherCard, WeatherLoader } from './WeatherSection'
 import { eavesAlongWall, roofShape } from '../model/roof'
 import type { HeatSource, Opening, Radiator, UnderfloorSettings, VentilationType, Wall } from '../model/types'
 import type { Room } from '../sim/zones'
@@ -1289,31 +1290,55 @@ function ClimateDataSection() {
   const s = useStore((st) => st.house.simulation)
   const update = useStore((st) => st.updateSimulation)
   const month = MONTHS[Math.max(0, Math.min(11, s.month - 1))]
+  const source = s.climateSource === 'weather' && s.weather ? 'weather' : s.climateSource
   return (
     <Section title="Climate data">
-      <SelectField
-        label="Climate"
-        value={s.climateProfile}
-        options={CLIMATE_PROFILES.map((p) => ({ value: p.id, label: p.name }))}
-        onChange={(climateProfile) => {
-          const p = CLIMATE_PROFILES.find((x) => x.id === climateProfile)
-          update({ climateProfile, ...(p ? { latitude: p.latitude } : {}) })
-        }}
+      <Segmented
+        size="sm"
+        value={source}
+        onChange={(climateSource) => update({ climateSource })}
+        options={[
+          { value: 'profile', label: 'Typical climate', title: 'Approximate climate averages with simulated day-to-day weather' },
+          { value: 'weather', label: 'Real weather', title: 'Hourly weather for a real place and year, or an EPW file' },
+        ]}
       />
-      <NumberField
-        label="Temperature offset"
-        value={s.climateOffset}
-        step={0.5}
-        min={-10}
-        max={10}
-        unit="K"
-        hint="Shift the climate warmer or colder, e.g. +1.5 K for a mild year"
-        onChange={(climateOffset) => update({ climateOffset })}
-      />
-      <button className="btn btn--subtle" onClick={() => update(typicalMonth(s.climateProfile, s.month, s.climateOffset))}>
-        Use typical {month} weather for the {s.durationHours} h run
-      </button>
-      <p className="muted small">Drives the Year view in the results panel. Approximate climate averages with simulated day-to-day weather.</p>
+      {source === 'profile' ? (
+        <>
+          <SelectField
+            label="Climate"
+            value={s.climateProfile}
+            options={CLIMATE_PROFILES.map((p) => ({ value: p.id, label: p.name }))}
+            onChange={(climateProfile) => {
+              const p = CLIMATE_PROFILES.find((x) => x.id === climateProfile)
+              update({ climateProfile, ...(p ? { latitude: p.latitude } : {}) })
+            }}
+          />
+          <NumberField
+            label="Temperature offset"
+            value={s.climateOffset}
+            step={0.5}
+            min={-10}
+            max={10}
+            unit="K"
+            hint="Shift the climate warmer or colder, e.g. +1.5 K for a mild year"
+            onChange={(climateOffset) => update({ climateOffset })}
+          />
+          <button className="btn btn--subtle" onClick={() => update(typicalMonth(s.climateProfile, s.month, s.climateOffset))}>
+            Use typical {month} weather for the {s.durationHours} h run
+          </button>
+          <p className="muted small">Drives the Year view in the results panel. Approximate climate averages with simulated day-to-day weather.</p>
+        </>
+      ) : s.weather ? (
+        <>
+          <WeatherCard weather={s.weather} />
+          <details className="weather-replace">
+            <summary>Load other weather</summary>
+            <WeatherLoader />
+          </details>
+        </>
+      ) : (
+        <WeatherLoader />
+      )}
     </Section>
   )
 }

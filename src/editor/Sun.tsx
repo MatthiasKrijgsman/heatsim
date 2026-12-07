@@ -3,7 +3,8 @@ import * as THREE from 'three'
 import { useFrame } from '@react-three/fiber'
 import { useStore } from '../store/useStore'
 import { useSimulation, useTimeIndex } from '../store/useSimulation'
-import { planDirection, sunAt, type SunState } from '../sim/solar'
+import { planDirection, type SunState } from '../sim/solar'
+import { scenarioClimate } from '../sim/climate'
 
 /** DOM elements the compass projector rotates every frame (set by the Compass HUD). */
 export const compassEls: { needle: HTMLElement | null; sun: HTMLElement | null } = { needle: null, sun: null }
@@ -13,7 +14,8 @@ function useSunNow(): { sun: SunState; hour: number } {
   const sim = useSimulation()
   const t = useTimeIndex()
   const hour = sim.on?.times[t] ?? (t * 10) / 60
-  return useMemo(() => ({ sun: sunAt(s, hour), hour }), [s, hour])
+  const climate = useMemo(() => scenarioClimate(s), [s])
+  return useMemo(() => ({ sun: climate.sun(hour), hour }), [climate, hour])
 }
 
 /**

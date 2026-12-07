@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { CalendarDays, ChevronDown, ChevronUp, Flame, Pause, Play, Snowflake } from 'lucide-react'
 import { AnnualBar, AnnualBody } from './AnnualPanel'
+import { dayLabel } from './WeatherSection'
 import { useStore } from '../store/useStore'
 import { useSimulation, useTimeIndex } from '../store/useSimulation'
 import { Legend, LineChart, type Series } from './LineChart'
@@ -120,7 +121,13 @@ export function ResultsDock() {
           />
         </div>
         <div className="dock__now">
-          <span className="dock__time">{res ? fmtTime(res.times[t]) : '—'}</span>
+          <span className="dock__time">
+            {res
+              ? house.simulation.scenarioWeather && house.simulation.weather
+                ? `${dayLabel(house.simulation.scenarioStartDay + Math.floor(res.times[t] / 24))} · ${fmtTime(res.times[t]).split('· ')[1]}`
+                : fmtTime(res.times[t])
+              : '—'}
+          </span>
           <span className="dock__outside">{res ? `${res.outside[t].toFixed(1)} °C outside` : ''}</span>
         </div>
         {collapse}
