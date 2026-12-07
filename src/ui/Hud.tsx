@@ -27,8 +27,8 @@ function hintFor(tool: string, chain: number, rectStart: boolean, view: string):
       return 'Click inside a room to place the heat source'
     default:
       return view === 'plan'
-        ? 'Click to select · drag selected walls, corners, radiators and the heat source · drag empty space to pan'
-        : 'Click to select · drag objects to move · drag empty space to orbit, right-drag to pan, scroll to zoom'
+        ? 'Click to select · drag selected walls, corners, radiators and the heat source · drag empty space or middle-drag to pan'
+        : 'Click to select · drag objects to move · drag empty space to orbit, middle-drag to pan, scroll to zoom'
   }
 }
 

@@ -17,6 +17,7 @@ npm run dev
 | `N` / `D` | Cut a window / door into the wall you hover (red ghost = overlaps another opening) |
 | `A` | Mount a radiator on the wall you hover, on the side the cursor is on |
 | `H` | Place the heat source (heat pump or gas boiler) |
+| Mouse | Left-drag empty space: orbit (3D) or pan (plan) · middle-drag: pan · scroll: zoom |
 | `P` | Toggle 3D / plan view · `PageUp`/`PageDown` switch floor · `Space` play/pause · `⌘Z` / `⇧⌘Z` undo/redo · `⌫` delete |
 
 Hold `⇧` while drawing to bypass snapping. The snap button in the toolbar cycles the grid size.

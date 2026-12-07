@@ -64,7 +64,8 @@ function Cameras() {
           enableRotate={false}
           enableDamping={false}
           screenSpacePanning
-          mouseButtons={{ LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN }}
+          // Middle button pans; right button is left free (right-click finishes a wall chain).
+          mouseButtons={{ LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.PAN, RIGHT: undefined }}
           minZoom={8}
           maxZoom={300}
         />
@@ -85,7 +86,7 @@ function Cameras() {
         maxPolarAngle={Math.PI / 2 - 0.04}
         minDistance={2}
         maxDistance={120}
-        mouseButtons={{ LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN }}
+        mouseButtons={{ LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: undefined }}
       />
     </>
   )
