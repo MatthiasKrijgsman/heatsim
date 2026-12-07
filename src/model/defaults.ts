@@ -19,6 +19,9 @@ export const DEFAULT_BUILDING: BuildingSettings = {
   roofU: 0.25,
   floorU: 0.3,
   interFloorU: 1.5,
+  floorBoundary: 'ground',
+  roofBoundary: 'outside',
+  roof: { type: 'flat', pitch: 35, ridge: 'auto', eaves: 0.3, insulation: 'slope' },
   infiltration: 0.3,
   ventilation: { type: 'natural', rate: 0.4, heatRecovery: 0.85, specificFanPower: 0.15 },
   thermalMass: 165,
@@ -39,6 +42,14 @@ export const DEFAULT_SIMULATION: SimulationSettings = {
   northAngle: 0,
   month: 1,
   cloudCover: 0.6,
+  horizonAngle: 10,
+  neighbourTemp: 19,
+  unheatedTemp: 10,
+  schedule: {
+    enabled: false,
+    comfortHours: Array.from({ length: 24 }, (_, h) => h >= 7 && h < 23),
+    setback: 3,
+  },
 }
 
 /** Presets shown in the wall inspector. */
@@ -90,16 +101,19 @@ export function makeWall(levelId: string, a: Vec2, b: Vec2, building: BuildingSe
     levelId,
     a: { ...a },
     b: { ...b },
+    exposure: 'outside',
     thickness: building.newWallThickness,
     uValue: building.newWallU,
     ...overrides,
   }
 }
 
+export const OPENING_BASE = { overhang: 0, overhangGap: 0.2, shading: 0 }
+
 export function makeOpening(kind: OpeningKind, wallId: string, offset: number, overrides: Partial<Opening> = {}): Opening {
   return kind === 'window'
-    ? { id: uid('o'), wallId, kind, offset, width: 1.2, height: 1.3, sill: 0.9, uValue: 1.3, gValue: 0.6, ...overrides }
-    : { id: uid('o'), wallId, kind, offset, width: 0.9, height: 2.1, sill: 0, uValue: 1.4, gValue: 0, ...overrides }
+    ? { ...OPENING_BASE, id: uid('o'), wallId, kind, offset, width: 1.2, height: 1.3, sill: 0.9, uValue: 1.3, gValue: 0.6, ...overrides }
+    : { ...OPENING_BASE, id: uid('o'), wallId, kind, offset, width: 0.9, height: 2.1, sill: 0, uValue: 1.4, gValue: 0, ...overrides }
 }
 
 export function makeRadiator(levelId: string, position: Vec2, angle: number): Radiator {
@@ -124,7 +138,7 @@ export function makeHeatSource(levelId: string, position: Vec2, type: HeatSource
 
 /** A two-storey house so the app opens with something to look at. */
 export function sampleHouse(): House {
-  const building = { ...DEFAULT_BUILDING }
+  const building: BuildingSettings = { ...DEFAULT_BUILDING, roof: { ...DEFAULT_BUILDING.roof, type: 'gable', ridge: 'x', eaves: 0.5, insulation: 'ceiling' } }
   const ground = makeLevel('Ground floor')
   const first = makeLevel('First floor', 2.6)
   const p = (x: number, y: number): Vec2 => ({ x: x - 5, y: y - 4 })
@@ -150,7 +164,7 @@ export function sampleHouse(): House {
   const gW = ext(ground.id, p(0, 8), p(0, 0))
   const gMid = int(ground.id, p(6, 0), p(6, 8))
   int(ground.id, p(6, 4.5), p(10, 4.5))
-  win(gS, 1.8, { width: 2.0 })
+  win(gS, 1.8, { width: 2.0, overhang: 0.8, overhangGap: 0.15 })
   win(gS, 4.4, { width: 1.2 })
   win(gS, 8, { width: 1.4 })
   win(gW, 4, { width: 1.6 })
@@ -178,7 +192,7 @@ export function sampleHouse(): House {
   const inset = 0.15 + 0.06
   const radiators: Radiator[] = [
     { ...makeRadiator(ground.id, p(1.8, inset), 0), width: 1.6, ratedOutput: 2400 },
-    { ...makeRadiator(ground.id, p(inset, 4), Math.PI / 2), width: 1.4, ratedOutput: 2000 },
+    { ...makeRadiator(ground.id, p(inset, 4), Math.PI / 2), width: 1.4, ratedOutput: 2200 },
     { ...makeRadiator(ground.id, p(8, inset), 0), width: 1.2, ratedOutput: 1800 },
     { ...makeRadiator(ground.id, p(10 - inset, 7.2), Math.PI / 2), width: 1.0, ratedOutput: 1500 },
     { ...makeRadiator(first.id, p(2.5, inset), 0), width: 1.6, ratedOutput: 2600 },
@@ -186,7 +200,7 @@ export function sampleHouse(): House {
     { ...makeRadiator(first.id, p(10 - inset, 7.2), Math.PI / 2), width: 1.0, height: 0.9, ratedOutput: 2700 },
   ]
   return {
-    version: 3,
+    version: 4,
     name: 'Sample house',
     levels: [ground, first],
     walls,
@@ -203,13 +217,13 @@ export function sampleHouse(): House {
     ],
     building,
     // North points down in plan view, so the large living-room windows face south.
-    simulation: { ...DEFAULT_SIMULATION, northAngle: 180 },
+    simulation: { ...DEFAULT_SIMULATION, northAngle: 180, schedule: { ...DEFAULT_SIMULATION.schedule, enabled: true } },
   }
 }
 
 export function emptyHouse(): House {
   return {
-    version: 3,
+    version: 4,
     name: 'Untitled house',
     levels: [makeLevel('Ground floor')],
     walls: [],

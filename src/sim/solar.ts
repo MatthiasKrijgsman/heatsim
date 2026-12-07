@@ -94,3 +94,41 @@ export function compassLabel(azimuth: number): string {
   const names = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW']
   return names[Math.round(((azimuth / DEG) % 360) / 45) % 8]
 }
+
+export interface WindowShade {
+  /** overhang depth, m (0 = none) */
+  overhang: number
+  /** overhang height above the window head, m */
+  gap: number
+  /** window height, m */
+  height: number
+  /** fixed share blocked by blinds/screens/obstructions (0–1) */
+  shading: number
+}
+
+/**
+ * Irradiance reaching the glass of a shaded vertical window, W/m².
+ * A horizontal overhang casts a shadow down the window whose length follows
+ * the sun's profile angle; buildings on the horizon block the low sun and
+ * part of the sky; blinds/screens take a fixed share off everything.
+ */
+export function shadedIrradiance(sun: SunState, facing: number, shade: WindowShade, horizonDeg: number): number {
+  if (sun.ghi <= 0) return 0
+  const horizon = Math.max(0, Math.min(80, horizonDeg)) * DEG
+  const gamma = sun.azimuth - facing
+  const cosInc = Math.cos(sun.altitude) * Math.cos(gamma)
+  let direct = 0
+  if (cosInc > 0 && sun.altitude > horizon) {
+    let lit = 1
+    if (shade.overhang > 0 && shade.height > 0) {
+      const tanProfile = Math.tan(sun.altitude) / Math.max(0.05, Math.cos(gamma))
+      const shadow = shade.overhang * tanProfile - shade.gap
+      lit = 1 - Math.max(0, Math.min(1, shadow / shade.height))
+    }
+    direct = sun.dni * cosInc * lit
+  }
+  let skyView = 1 - horizon / (Math.PI / 2)
+  if (shade.overhang > 0) skyView *= 1 - (0.5 * Math.atan(shade.overhang / (shade.gap + shade.height / 2 + 0.01))) / (Math.PI / 2)
+  const diffuse = 0.5 * sun.dhi * skyView + 0.5 * ALBEDO * sun.ghi
+  return (direct + diffuse) * (1 - Math.max(0, Math.min(1, shade.shading)))
+}

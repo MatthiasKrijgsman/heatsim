@@ -174,6 +174,7 @@ function Charts({ mode, setMode }: { mode: ChartMode; setMode: (m: ChartMode) =>
   const setTimeIndex = useStore((s) => s.setTimeIndex)
   const setPlaying = useStore((s) => s.setPlaying)
   const setpoint = useStore((s) => s.house.simulation.setpoint)
+  const scheduled = useStore((s) => s.house.simulation.schedule.enabled)
   const src = useStore((s) => s.house.heatSources[0])
   const t = useTimeIndex()
   const on = sim.on!
@@ -182,11 +183,13 @@ function Charts({ mode, setMode }: { mode: ChartMode; setMode: (m: ChartMode) =>
 
   const series: Series[] = useMemo(() => {
     const outside: Series = { id: 'out', label: 'Outside', color: OUTSIDE_COLOR, values: on.outside, dashed: true, width: 1.5 }
+    const sp: Series[] = scheduled ? [{ id: 'sp', label: 'Thermostat', color: '#4b5563', values: on.setpoint, width: 1, muted: true }] : []
     if (mode === 'compare') {
       return [
         { id: 'on', label: 'Indoor avg · heating on', color: SERIES[1], values: on.average },
         { id: 'off', label: 'Indoor avg · heating off', color: SERIES[0], values: off.average },
         outside,
+        ...sp,
       ]
     }
     if (mode === 'rooms') {
@@ -197,14 +200,14 @@ function Charts({ mode, setMode }: { mode: ChartMode; setMode: (m: ChartMode) =>
         values: res.rooms[i],
         width: i < SERIES.length ? 2 : 1.25,
       }))
-      return [...rooms, outside]
+      return [...rooms, outside, ...sp]
     }
     return [
       { id: 'heat', label: 'Heat delivered', color: SERIES[1], values: on.heat },
       { id: 'input', label: src?.type === 'gasboiler' ? 'Gas input' : 'Electric input', color: SERIES[0], values: on.input },
       { id: 'solar', label: 'Solar gains', color: SERIES[2], values: on.solar },
     ]
-  }, [mode, on, off, res, sim.zones.rooms, src?.type])
+  }, [mode, on, off, res, sim.zones.rooms, src?.type, scheduled])
 
   const scrub = (i: number) => {
     setPlaying(false)
@@ -235,7 +238,7 @@ function Charts({ mode, setMode }: { mode: ChartMode; setMode: (m: ChartMode) =>
         onScrub={scrub}
         format={mode === 'power' ? fmtW : tempFmt}
         axisFormat={mode === 'power' ? (v) => (v >= 1000 ? `${(v / 1000).toFixed(v % 1000 ? 1 : 0)}k` : `${v}`) : (v) => `${v}°`}
-        refLines={mode === 'power' ? [] : [{ value: setpoint, label: `Setpoint ${setpoint}°` }]}
+        refLines={mode === 'power' || scheduled ? [] : [{ value: setpoint, label: `Setpoint ${setpoint}°` }]}
         yMinSpan={mode === 'power' ? 1000 : 6}
         zeroBased={mode === 'power'}
       />

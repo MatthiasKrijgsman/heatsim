@@ -19,9 +19,14 @@ export interface Level {
   height: number
 }
 
+/** What lies on the far side of an exterior surface. */
+export type Boundary = 'outside' | 'neighbour' | 'unheated'
+
 export interface Wall {
   id: string
   levelId: string
+  /** for walls on the edge of the building: outside air, a heated neighbour (party wall) or an unheated space */
+  exposure: Boundary
   a: Vec2
   b: Vec2
   /** metres */
@@ -49,6 +54,12 @@ export interface Opening {
   uValue: number
   /** windows: total solar energy transmittance of the glazing (0–1) */
   gValue: number
+  /** windows: depth of a horizontal overhang (canopy, balcony, brise-soleil) above the window, metres */
+  overhang: number
+  /** windows: height of that overhang above the top of the window, metres */
+  overhangGap: number
+  /** windows: share of sunlight blocked by blinds, screens or nearby obstructions (0–1) */
+  shading: number
 }
 
 export interface Radiator {
@@ -112,6 +123,20 @@ export interface VentilationSettings {
   specificFanPower: number
 }
 
+export type RoofType = 'flat' | 'gable' | 'hip' | 'shed'
+
+export interface RoofSettings {
+  type: RoofType
+  /** degrees */
+  pitch: number
+  /** direction of the ridge in plan: along x, along y, or along the longer side */
+  ridge: 'auto' | 'x' | 'y'
+  /** how far the roof sticks out past the walls, metres (also shades top-floor windows) */
+  eaves: number
+  /** slope: rooms go up into the roof (heated attic); ceiling: insulated top-floor ceiling with a cold loft */
+  insulation: 'slope' | 'ceiling'
+}
+
 export interface BuildingSettings {
   /** W/(m²·K) — top of rooms with no room above */
   roofU: number
@@ -119,6 +144,11 @@ export interface BuildingSettings {
   floorU: number
   /** W/(m²·K) — between a room and the room directly above/below it */
   interFloorU: number
+  /** what's under the lowest floor: ground, a heated apartment, an unheated space (garage, crawl space) or outside air */
+  floorBoundary: 'ground' | Boundary
+  /** what's above the top floor: the roof (outside), a heated apartment or an unheated loft */
+  roofBoundary: Boundary
+  roof: RoofSettings
   /** uncontrolled air leakage, air changes per hour */
   infiltration: number
   ventilation: VentilationSettings
@@ -154,10 +184,25 @@ export interface SimulationSettings {
   month: number
   /** average cloud cover (0 clear – 1 overcast) */
   cloudCover: number
+  /** buildings/trees on the horizon block direct sun below this altitude, degrees */
+  horizonAngle: number
+  /** temperature assumed in heated neighbouring dwellings, °C */
+  neighbourTemp: number
+  /** temperature assumed in unheated adjacent spaces (stairwell, garage, loft), °C */
+  unheatedTemp: number
+  schedule: HeatingSchedule
+}
+
+export interface HeatingSchedule {
+  enabled: boolean
+  /** 24 entries, one per hour from 00:00: true = comfort (setpoint), false = setback */
+  comfortHours: boolean[]
+  /** how far the setpoint drops outside comfort hours, K */
+  setback: number
 }
 
 export interface House {
-  version: 3
+  version: 4
   name: string
   levels: Level[]
   walls: Wall[]

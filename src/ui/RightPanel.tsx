@@ -1,13 +1,15 @@
+import { useRef, useState } from 'react'
 import { AlertTriangle, AppWindow, DoorOpen, Flame, Heater, Info, Layers, PenLine, Plus, Trash2 } from 'lucide-react'
 import { useActiveLevel, useStore } from '../store/useStore'
 import { useSimulation, useTimeIndex } from '../store/useSimulation'
 import { DOOR_PRESETS, THERMAL_MASS_PRESETS, VENTILATION_PRESETS, WALL_PRESETS, WINDOW_PRESETS } from '../model/defaults'
 import { add, clampOpeningOffset, scale, sub, wallLength } from '../model/geometry'
 import { compassLabel, planAzimuth } from '../sim/solar'
+import { eavesAlongWall, roofShape } from '../model/roof'
 import type { HeatSource, Opening, Radiator, VentilationType, Wall } from '../model/types'
 import { heatPumpCOP, boilerEfficiency, flowTemperature, radiatorOutput } from '../sim/physics'
 import { NumberField, Section, SelectField, Segmented, TextField } from './controls'
-import { SERIES, tempCSS } from './colors'
+import { SERIES, SERIES_OTHER, tempCSS } from './colors'
 import { fmtW } from './format'
 
 export function RightPanel() {
@@ -182,7 +184,12 @@ function WallInspector({ wall }: { wall: Wall }) {
   const select = useStore((s) => s.select)
   const contacts = sim.zones.rooms.flatMap((r) => r.exterior.filter((c) => c.id === wall.id).map((c) => ({ room: r.name, area: c.area })))
   const extArea = contacts.reduce((a, c) => a + c.area, 0)
-  const lossAtMean = extArea * wall.uValue * (useStore.getState().house.simulation.setpoint - useStore.getState().house.simulation.outsideMean)
+  const simSettings = useStore((st) => st.house.simulation)
+  const otherTemp =
+    wall.exposure === 'neighbour' ? simSettings.neighbourTemp : wall.exposure === 'unheated' ? simSettings.unheatedTemp : simSettings.outsideMean
+  const lossAtMean = extArea * wall.uValue * (simSettings.setpoint - otherTemp)
+  const sideLabel =
+    wall.exposure === 'neighbour' ? 'Solid wall shared with neighbour' : wall.exposure === 'unheated' ? 'Solid wall facing unheated space' : 'Solid wall exposed to outside'
   const preset = WALL_PRESETS.findIndex((p) => p.uValue === wall.uValue && p.thickness === wall.thickness)
   return (
     <>
@@ -200,6 +207,19 @@ function WallInspector({ wall }: { wall: Wall }) {
           }}
         />
         <NumberField label="Thickness" value={wall.thickness} step={0.01} min={0.05} max={1} unit="m" onChange={(v) => update(wall.id, { thickness: v })} />
+      </Section>
+      <Section title="Other side">
+        <Segmented
+          size="sm"
+          value={wall.exposure}
+          onChange={(exposure) => update(wall.id, { exposure })}
+          options={[
+            { value: 'outside', label: 'Outside', title: 'Outside air' },
+            { value: 'neighbour', label: 'Neighbour', title: 'A heated neighbouring dwelling (party wall)' },
+            { value: 'unheated', label: 'Unheated', title: 'An unheated space such as a stairwell or garage' },
+          ]}
+        />
+        <p className="muted small">Only matters where the wall is on the edge of the building. Interior walls between your own rooms are detected automatically.</p>
       </Section>
       <Section title="Construction">
         <SelectField
@@ -231,11 +251,11 @@ function WallInspector({ wall }: { wall: Wall }) {
       )}
       <Section title="Heat loss">
         <dl className="kv">
-          <dt>Solid wall exposed to outside</dt>
+          <dt>{sideLabel}</dt>
           <dd>{extArea > 0 ? `${extArea.toFixed(1)} m²` : 'Interior'}</dd>
           {extArea > 0 && (
             <>
-              <dt>Loss at mean outside temp</dt>
+              <dt>Loss at {otherTemp} °C on the other side</dt>
               <dd>{fmtW(lossAtMean)}</dd>
             </>
           )}
@@ -412,7 +432,8 @@ function RoomInspector({ roomKey }: { roomKey: string }) {
     { label: 'Floor', value: loss.floor, color: SERIES[4] },
     { label: 'Infiltration', value: loss.infiltration, color: SERIES[5] },
     { label: 'Ventilation', value: loss.ventilation, color: SERIES[6] },
-    { label: 'To cooler rooms', value: Math.max(0, loss.neighbors), color: SERIES[7] },
+    { label: 'Neighbours & unheated', value: loss.adjacent, color: SERIES[7] },
+    { label: 'To cooler rooms', value: Math.max(0, loss.neighbors), color: SERIES_OTHER },
   ].filter((p) => p.value > 0.5)
   const levelName = house.levels.find((l) => l.id === room.levelId)?.name
   const total = Math.max(1, loss.total)
@@ -502,6 +523,8 @@ function BuildingTab() {
   return (
     <>
       <FloorsSection />
+      <BoundariesSection />
+      <RoofSection />
       <Section title="Envelope">
         <NumberField label="Roof U-value" value={b.roofU} step={0.01} min={0.05} max={5} unit="W/m²K" onChange={(v) => update({ roofU: v })} />
         <NumberField
@@ -589,6 +612,29 @@ function ClimateTab() {
           hint="Also the starting temperature of every room"
           onChange={(v) => update({ setpoint: v })}
         />
+        <ScheduleEditor />
+      </Section>
+      <Section title="Neighbours">
+        <NumberField
+          label="Heated neighbours"
+          value={s.neighbourTemp}
+          step={0.5}
+          min={5}
+          max={25}
+          unit="°C"
+          hint="Assumed temperature of neighbouring dwellings behind party walls, floors and ceilings"
+          onChange={(v) => update({ neighbourTemp: v })}
+        />
+        <NumberField
+          label="Unheated spaces"
+          value={s.unheatedTemp}
+          step={0.5}
+          min={-10}
+          max={20}
+          unit="°C"
+          hint="Assumed temperature of unheated stairwells, garages, crawl spaces and lofts"
+          onChange={(v) => update({ unheatedTemp: v })}
+        />
       </Section>
       <Section title="Run">
         <NumberField label="Duration" value={s.durationHours} step={6} min={6} max={336} unit="h" onChange={(v) => update({ durationHours: v })} />
@@ -612,6 +658,9 @@ function OpeningInspector({ opening, wall }: { opening: Opening; wall: Wall }) {
   const preset = presets.findIndex((p) => p.uValue === opening.uValue && (p.gValue === undefined || p.gValue === opening.gValue))
   const contact = sim.zones.rooms.flatMap((r) => r.exterior.filter((c) => c.id === opening.id).map((c) => ({ room: r, c })))[0]
   const solarAvg = sim.solarByWindow[opening.id]
+  const house = useStore((st) => st.house)
+  const roof = roofShape(house)
+  const eaves = roof && eavesAlongWall(roof, wall) ? roof.eaves + wall.thickness / 2 : null
   const facing = contact?.c.outward ? compassLabel(planAzimuth(contact.c.outward, s.northAngle)) : null
   const patch = (p: Partial<Opening>) => update(opening.id, p)
   const maxHeight = (level?.height ?? 2.7) - opening.sill
@@ -676,6 +725,42 @@ function OpeningInspector({ opening, wall }: { opening: Opening; wall: Wall }) {
           />
         )}
       </Section>
+      {isWindow && (
+        <Section title="Shading">
+          <NumberField
+            label="Overhang depth"
+            value={opening.overhang}
+            step={0.1}
+            min={0}
+            max={4}
+            unit="m"
+            hint="Canopy, balcony or brise-soleil above the window. Blocks the high summer sun more than the low winter sun"
+            onChange={(v) => patch({ overhang: v })}
+          />
+          {opening.overhang > 0 && (
+            <NumberField
+              label="Height above window"
+              value={opening.overhangGap}
+              step={0.05}
+              min={0}
+              max={3}
+              unit="m"
+              onChange={(v) => patch({ overhangGap: v })}
+            />
+          )}
+          <NumberField
+            label="Blinds / screens"
+            value={opening.shading * 100}
+            step={5}
+            min={0}
+            max={100}
+            unit="%"
+            hint="Share of sunlight blocked by blinds, screens, trees or a building right in front"
+            onChange={(v) => patch({ shading: v / 100 })}
+          />
+          {eaves && <p className="muted small">The roof's eaves shade this window too ({eaves.toFixed(2)} m deep).</p>}
+        </Section>
+      )}
       <Section title="Heat loss">
         <dl className="kv">
           <dt>Area</dt>
@@ -784,6 +869,16 @@ function SiteSection() {
         hint="Rotate the compass: 0° means north is up in plan view, 90° means north points right"
         onChange={(v) => update({ northAngle: v })}
       />
+      <NumberField
+        label="Horizon obstruction"
+        value={s.horizonAngle}
+        step={1}
+        min={0}
+        max={60}
+        unit="°"
+        hint="Buildings or trees around the site block direct sun below this angle above the horizon"
+        onChange={(v) => update({ horizonAngle: v })}
+      />
     </Section>
   )
 }
@@ -879,5 +974,210 @@ function VentilationSection() {
         )}
       </dl>
     </Section>
+  )
+}
+
+const BOUNDARY_OPTIONS = {
+  floor: [
+    { value: 'ground', label: 'Ground' },
+    { value: 'neighbour', label: 'Heated apartment' },
+    { value: 'unheated', label: 'Unheated space' },
+    { value: 'outside', label: 'Outside air' },
+  ],
+  roof: [
+    { value: 'outside', label: 'Roof (outside)' },
+    { value: 'neighbour', label: 'Heated apartment' },
+    { value: 'unheated', label: 'Unheated loft' },
+  ],
+} as const
+
+function BoundariesSection() {
+  const b = useStore((s) => s.house.building)
+  const update = useStore((s) => s.updateBuilding)
+  const party = useStore((s) => s.house.walls.filter((w) => w.exposure !== 'outside').length)
+  const apartment = b.floorBoundary === 'neighbour' && b.roofBoundary === 'neighbour'
+  return (
+    <Section
+      title="Surroundings"
+      actions={
+        <Segmented
+          size="sm"
+          value={apartment ? 'apartment' : b.floorBoundary === 'ground' && b.roofBoundary === 'outside' ? 'house' : 'custom'}
+          onChange={(v) =>
+            v === 'apartment'
+              ? update({ floorBoundary: 'neighbour', roofBoundary: 'neighbour' })
+              : v === 'house'
+                ? update({ floorBoundary: 'ground', roofBoundary: 'outside' })
+                : undefined
+          }
+          options={[
+            { value: 'house', label: 'House', title: 'On the ground, with its own roof' },
+            { value: 'apartment', label: 'Apartment', title: 'Heated apartments above and below' },
+          ]}
+        />
+      }
+    >
+      <SelectField
+        label="Below lowest floor"
+        value={b.floorBoundary}
+        options={[...BOUNDARY_OPTIONS.floor]}
+        onChange={(floorBoundary) => update({ floorBoundary })}
+      />
+      <SelectField
+        label="Above top floor"
+        value={b.roofBoundary}
+        options={[...BOUNDARY_OPTIONS.roof]}
+        onChange={(roofBoundary) => update({ roofBoundary })}
+      />
+      <p className="muted small">
+        Party walls: select an outer wall and set its other side to <em>Neighbour</em> or <em>Unheated</em>
+        {party > 0 ? ` (${party} set)` : ''}. Their temperatures are in the Climate tab.
+      </p>
+    </Section>
+  )
+}
+
+function RoofSection() {
+  const b = useStore((s) => s.house.building)
+  const update = useStore((s) => s.updateBuilding)
+  const house = useStore((s) => s.house)
+  const r = b.roof
+  const set = (p: Partial<typeof r>) => update({ roof: { ...r, ...p } })
+  if (b.roofBoundary !== 'outside') return null
+  const shape = roofShape(house)
+  return (
+    <Section title="Roof">
+      <SelectField
+        label="Shape"
+        value={r.type}
+        options={[
+          { value: 'flat', label: 'Flat' },
+          { value: 'gable', label: 'Gable (pitched)' },
+          { value: 'hip', label: 'Hip' },
+          { value: 'shed', label: 'Shed (mono-pitch)' },
+        ]}
+        onChange={(type) => set({ type })}
+      />
+      {r.type !== 'flat' && (
+        <>
+          <NumberField label="Pitch" value={r.pitch} step={5} min={5} max={65} unit="°" onChange={(pitch) => set({ pitch })} />
+          {r.type !== 'hip' && (
+            <SelectField
+              label="Ridge"
+              value={r.ridge}
+              options={[
+                { value: 'auto', label: 'Along longest side' },
+                { value: 'x', label: 'Left–right' },
+                { value: 'y', label: 'Front–back' },
+              ]}
+              onChange={(ridge) => set({ ridge })}
+            />
+          )}
+          <SelectField
+            label="Insulated at"
+            value={r.insulation}
+            options={[
+              { value: 'slope', label: 'Roof slope (heated attic)' },
+              { value: 'ceiling', label: 'Top-floor ceiling (cold loft)' },
+            ]}
+            onChange={(insulation) => set({ insulation })}
+          />
+        </>
+      )}
+      <NumberField
+        label="Eaves overhang"
+        value={r.eaves}
+        step={0.1}
+        min={0}
+        max={2}
+        unit="m"
+        hint="Also shades the top-floor windows below the eaves"
+        onChange={(eaves) => set({ eaves })}
+      />
+      {shape && r.type !== 'flat' && (
+        <dl className="kv">
+          <dt>Ridge height</dt>
+          <dd>{shape.rise.toFixed(2)} m</dd>
+          {r.insulation === 'slope' && (
+            <>
+              <dt>Roof surface</dt>
+              <dd>×{shape.slopeFactor.toFixed(2)} of floor area</dd>
+            </>
+          )}
+        </dl>
+      )}
+    </Section>
+  )
+}
+
+/** 24 hour cells: click or drag to paint comfort (dark) vs setback (light) hours. */
+function ScheduleEditor() {
+  const sched = useStore((s) => s.house.simulation.schedule)
+  const update = useStore((s) => s.updateSimulation)
+  const paint = useRef<boolean | null>(null)
+  const draft = useRef<boolean[] | null>(null)
+  const [preview, setPreview] = useState<boolean[] | null>(null)
+  const hours = preview ?? sched.comfortHours
+  const commit = () => {
+    if (draft.current) update({ schedule: { ...sched, comfortHours: draft.current } })
+    draft.current = null
+    paint.current = null
+    setPreview(null)
+  }
+  const apply = (h: number) => {
+    if (paint.current === null) return
+    const next = [...(draft.current ?? sched.comfortHours)]
+    next[h] = paint.current
+    draft.current = next
+    setPreview(next)
+  }
+  const comfortCount = hours.filter(Boolean).length
+  return (
+    <>
+      <label className="field field--check">
+        <span className="field__label">Night/day schedule</span>
+        <input type="checkbox" checked={sched.enabled} onChange={(e) => update({ schedule: { ...sched, enabled: e.target.checked } })} />
+      </label>
+      {sched.enabled && (
+        <>
+          <div className="schedule" onPointerLeave={commit} onPointerUp={commit}>
+            {hours.map((on, h) => (
+              <button
+                key={h}
+                className={`schedule__cell ${on ? 'is-on' : ''}`}
+                onPointerDown={(e) => {
+                  e.preventDefault()
+                  paint.current = !on
+                  apply(h)
+                }}
+                onPointerEnter={() => apply(h)}
+                aria-label={`${h}:00 ${on ? 'comfort' : 'setback'}`}
+                title={`${String(h).padStart(2, '0')}:00–${String(h + 1).padStart(2, '0')}:00 · ${on ? 'comfort' : 'setback'}`}
+              />
+            ))}
+          </div>
+          <div className="schedule__axis">
+            <span>0</span>
+            <span>6</span>
+            <span>12</span>
+            <span>18</span>
+            <span>24</span>
+          </div>
+          <NumberField
+            label="Setback"
+            value={sched.setback}
+            step={0.5}
+            min={0}
+            max={10}
+            unit="K"
+            hint="How much lower the thermostat goes outside comfort hours"
+            onChange={(setback) => update({ schedule: { ...sched, setback } })}
+          />
+          <p className="muted small">
+            {comfortCount} h at setpoint, {24 - comfortCount} h at {sched.setback} K lower. Click or drag across the hours to change them.
+          </p>
+        </>
+      )}
+    </>
   )
 }

@@ -4,6 +4,7 @@ import { tempCSS } from '../ui/colors'
 import { Anchor } from './overlay'
 import { useToolState } from './ToolLayer'
 import { useLevelViews } from './display'
+import { roofShape } from '../model/roof'
 
 /** DOM labels drawn over the canvas: room names + temperatures, heat source tag, drawing measurements. */
 export function SceneOverlay() {
@@ -20,12 +21,17 @@ export function SceneOverlay() {
   const visible = new Map(views.map((v) => [v.level.id, v]))
   const res = scenario === 'on' ? sim.on : sim.off
   const heating = scenario === 'on' && (sim.on?.heat[t] ?? 0) > 1
+  // With the roof drawn (full walls, whole house) the room labels would float over it.
+  const house = useStore((s) => s.house)
+  const view = useStore((s) => s.view)
+  const cutaway = useStore((s) => s.cutaway)
+  const roofShown = view === '3d' && !cutaway && active?.index === house.levels.length - 1 && !!roofShape(house)
 
   return (
     <div className="scene-overlay">
       {sim.zones.rooms.map((r, i) => {
         // Only the floor being edited gets labels; lower floors would clutter the view.
-        if (!active || r.levelId !== active.level.id) return null
+        if (!active || r.levelId !== active.level.id || roofShown) return null
         const temp = res ? res.rooms[i][t] : r.setpoint
         const sel = selection?.kind === 'room' && selection.id === r.key
         return (

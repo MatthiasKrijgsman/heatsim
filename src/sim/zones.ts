@@ -1,5 +1,6 @@
-import type { House, Opening, Vec2 } from '../model/types'
+import type { Boundary, House, Opening, Vec2 } from '../model/types'
 import { distToSegmentSq, leftNormal, openingSpan, pointOnWall, wallLength } from '../model/geometry'
+import { roofShape } from '../model/roof'
 
 /**
  * Room detection. Each level's walls are rasterised onto a fine grid (shared
@@ -32,6 +33,10 @@ export interface Contact {
   kind: ContactKind
   area: number
   uValue: number
+  /** what's on the other side: outside air, a heated neighbour or an unheated space */
+  boundary: Boundary
+  /** the wall this surface belongs to */
+  wallId: string
   /** windows: solar energy transmittance and plan-space direction the glass faces (towards outside) */
   gValue?: number
   outward?: Vec2
@@ -67,6 +72,13 @@ export interface Room {
   groundArea: number
   /** m² of floor above outside air (overhangs on upper levels) */
   exposedFloorArea: number
+  /** roof surface per m² of roofArea (sloped roofs over a heated attic are larger than the plan) */
+  roofFactor: number
+  /** gable/shed end-wall area under a heated sloped roof, m², and its U-value */
+  gableArea: number
+  gableU: number
+  /** rooms on the top floor (their ceiling is the building's roof or the dwelling above) */
+  isTop: boolean
   neighbors: RoomNeighbor[]
   radiatorIds: string[]
 }
@@ -226,6 +238,10 @@ export function detectZones(house: House): ZoneModel {
         roofArea: 0,
         groundArea: 0,
         exposedFloorArea: 0,
+        roofFactor: 1,
+        gableArea: 0,
+        gableU: 0,
+        isTop: levelIdx === levels.length - 1,
         neighbors: [],
         radiatorIds: [],
       })
@@ -287,7 +303,7 @@ export function detectZones(house: House): ZoneModel {
       if (za === OUTSIDE || zb === OUTSIDE) {
         const room = (za === OUTSIDE ? zb : za) - 1
         const key = `${room}|${w.id}`
-        const c = ext.get(key) ?? { room, id: w.id, kind: 'wall' as const, area: 0, uValue: w.uValue }
+        const c = ext.get(key) ?? { room, id: w.id, wallId: w.id, kind: 'wall' as const, area: 0, uValue: w.uValue, boundary: w.exposure }
         c.area += area
         ext.set(key, c)
       } else link(za - 1, zb - 1, area, area * w.uValue, false)
@@ -306,7 +322,17 @@ export function detectZones(house: House): ZoneModel {
         const wallContact = ext.get(`${room}|${w.id}`)
         if (wallContact) wallContact.area = Math.max(0, wallContact.area - area)
         const outward = za === OUTSIDE ? n : { x: -n.x, y: -n.y }
-        ext.set(`${room}|${o.id}`, { room, id: o.id, kind: o.kind, area, uValue: o.uValue, gValue: o.gValue, outward })
+        ext.set(`${room}|${o.id}`, {
+          room,
+          id: o.id,
+          wallId: w.id,
+          kind: o.kind,
+          area,
+          uValue: o.uValue,
+          gValue: o.gValue,
+          outward,
+          boundary: w.exposure,
+        })
       } else link(za - 1, zb - 1, 0, area * (o.uValue - w.uValue), false)
     }
   }
@@ -338,6 +364,21 @@ export function detectZones(house: House): ZoneModel {
   for (const r of house.radiators) {
     const z = zoneAt(model, r.levelId, r.position)
     if (z >= 1) rooms[z - 1].radiatorIds.push(r.id)
+  }
+
+  // Rooms that go up into a heated sloped roof: more volume, more roof surface, gable walls.
+  const roof = roofShape(house)
+  if (roof && roof.type !== 'flat' && house.building.roof.insulation === 'slope') {
+    const top = rooms.filter((r) => r.isTop && r.roofArea > 0)
+    const totalRoof = top.reduce((a, r) => a + r.roofArea, 0) || 1
+    const outerWalls = walls.filter((w) => w.levelId === roof.levelId && w.exposure === 'outside')
+    const gableU = outerWalls.length ? outerWalls.reduce((a, w) => a + w.uValue, 0) / outerWalls.length : house.building.newWallU
+    for (const r of top) {
+      r.volume += r.roofArea * roof.avgExtraHeight
+      r.roofFactor = roof.slopeFactor
+      r.gableArea = (roof.endWallArea * r.roofArea) / totalRoof
+      r.gableU = gableU
+    }
   }
 
   return model

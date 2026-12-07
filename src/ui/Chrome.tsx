@@ -40,7 +40,7 @@ export function TopBar() {
   const importJSON = async (f: File) => {
     try {
       const h = JSON.parse(await f.text()) as House
-      if (!h || ![1, 2, 3].includes(h.version as number) || !Array.isArray(h.walls)) throw new Error('Not a HeatSim file')
+      if (!h || ![1, 2, 3, 4].includes(h.version as number) || !Array.isArray(h.walls)) throw new Error('Not a HeatSim file')
       loadHouse(h)
     } catch (e) {
       alert(`Could not open file: ${(e as Error).message}`)

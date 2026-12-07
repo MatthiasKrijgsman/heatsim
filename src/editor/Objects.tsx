@@ -89,7 +89,8 @@ function WallMesh({ wall, openings, view, plan }: { wall: Wall; openings: Openin
   const L = wallLength(wall)
   const angle = Math.atan2(wall.b.y - wall.a.y, wall.b.x - wall.a.x)
   const mid: [number, number, number] = [(wall.a.x + wall.b.x) / 2, 0, (wall.a.y + wall.b.y) / 2]
-  const color = selected ? '#cfe2fb' : hovered ? '#f1f5fb' : view.active ? '#fbfbfc' : '#f1f2f4'
+  const base = wall.exposure === 'neighbour' ? '#ece7f7' : wall.exposure === 'unheated' ? '#e7edf2' : view.active ? '#fbfbfc' : '#f1f2f4'
+  const color = selected ? '#cfe2fb' : hovered ? '#f1f5fb' : base
   const hitDepth = Math.max(wall.thickness, 0.34)
   const pieces = useMemo(
     () => wallPieces(wall, openings, view.displayHeight, view.level.height, plan),
@@ -122,6 +123,7 @@ export function OpeningMesh({
   plan,
   ghost = false,
   invalid = false,
+  outwardSign = 0,
 }: {
   opening: Opening
   wall: Wall
@@ -129,6 +131,8 @@ export function OpeningMesh({
   plan: boolean
   ghost?: boolean
   invalid?: boolean
+  /** +1 when outside is on the wall's left (local +z), −1 on its right, 0 if unknown */
+  outwardSign?: number
 }) {
   const { selected, hovered, handlers } = useInteractive('opening', opening.id, view.active && !ghost)
   const L = wallLength(wall)
@@ -170,6 +174,18 @@ export function OpeningMesh({
           </mesh>
           {!isWindow && <DoorSwing width={w} thickness={t} color={ghost ? accent : edge} />}
         </group>
+      )}
+      {/* canopy / overhang above the window */}
+      {!ghost && !plan && isWindow && opening.overhang > 0 && outwardSign !== 0 && top + opening.overhangGap < view.displayHeight && (
+        <mesh
+          position={[x, top + opening.overhangGap + 0.03, outwardSign * (t / 2 + opening.overhang / 2)]}
+          castShadow
+          receiveShadow
+        >
+          <boxGeometry args={[w + 0.2, 0.06, opening.overhang]} />
+          <meshStandardMaterial color="#d5d9df" roughness={0.7} />
+          <Edges color="#8b93a0" />
+        </mesh>
       )}
       {/* pick target, slightly fatter than the wall's so openings win over their wall */}
       {!ghost && view.active && (
@@ -252,6 +268,21 @@ export function Walls() {
     return m
   }, [openings])
   const none: Opening[] = useMemo(() => [], [])
+  // Which side of each opening's wall is outside (for drawing canopies on the right face).
+  const sim = useSimulation()
+  const outward = useMemo(() => {
+    const m = new Map<string, number>()
+    const wallById = new Map(walls.map((w) => [w.id, w]))
+    for (const r of sim.zones.rooms)
+      for (const c of r.exterior) {
+        const w = wallById.get(c.wallId)
+        if (!c.outward || !w) continue
+        const dx = w.b.x - w.a.x
+        const dy = w.b.y - w.a.y
+        m.set(c.id, -dy * c.outward.x + dx * c.outward.y > 0 ? 1 : -1)
+      }
+    return m
+  }, [sim.zones.rooms, walls])
   return (
     <group>
       {views.map((view) => {
@@ -264,7 +295,9 @@ export function Walls() {
               <WallMesh key={w.id} wall={w} openings={byWall.get(w.id) ?? none} view={view} plan={plan} />
             ))}
             {levelWalls.flatMap((w) =>
-              (byWall.get(w.id) ?? []).map((o) => <OpeningMesh key={o.id} opening={o} wall={w} view={view} plan={plan} />),
+              (byWall.get(w.id) ?? []).map((o) => (
+                <OpeningMesh key={o.id} opening={o} wall={w} view={view} plan={plan} outwardSign={outward.get(o.id) ?? 0} />
+              )),
             )}
             {selectedWall && (
               <>

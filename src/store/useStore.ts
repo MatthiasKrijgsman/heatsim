@@ -12,7 +12,7 @@ import type {
   Vec2,
   Wall,
 } from '../model/types'
-import { DEFAULT_LEVEL_HEIGHT, emptyHouse, makeHeatSource, makeLevel, sampleHouse } from '../model/defaults'
+import { DEFAULT_LEVEL_HEIGHT, OPENING_BASE, emptyHouse, makeHeatSource, makeLevel, sampleHouse } from '../model/defaults'
 import { eq, uid } from '../model/geometry'
 
 export type Tool = 'select' | 'wall' | 'room' | 'window' | 'door' | 'radiator' | 'heatSource'
@@ -112,6 +112,7 @@ type AnyHouse = Omit<Partial<House>, 'building'> & {
 /**
  * Bring older saves up to the current model.
  * v1: single storey, no openings. v2: one air-change rate, no sun/site, no window g-values.
+ * v3: no boundaries (party walls), roof shape, window shading or heating schedule.
  */
 export function normalize(input: AnyHouse): House {
   const base = emptyHouse()
@@ -132,22 +133,31 @@ export function normalize(input: AnyHouse): House {
     building.infiltration = Math.min(0.3, airChanges)
     building.ventilation = { ...base.building.ventilation, type: 'natural', rate: Math.max(0, airChanges - building.infiltration) }
   }
-  const walls = (input.walls ?? []).map((w) => ({ ...w, levelId: lvl(w.levelId) }))
+  const walls = (input.walls ?? []).map((w) => ({ ...w, levelId: lvl(w.levelId), exposure: w.exposure ?? 'outside' }))
   const wallIds = new Set(walls.map((w) => w.id))
   return {
     ...base,
     name: input.name ?? base.name,
-    version: 3,
+    version: 4,
     levels,
     walls,
     openings: (input.openings ?? [])
       .filter((o) => wallIds.has(o.wallId))
-      .map((o) => ({ ...o, gValue: o.gValue ?? (o.kind === 'window' ? 0.6 : 0) })),
+      .map((o) => ({ ...OPENING_BASE, ...o, gValue: o.gValue ?? (o.kind === 'window' ? 0.6 : 0) })),
     radiators: (input.radiators ?? []).map((r) => ({ ...r, levelId: lvl(r.levelId) })),
     heatSources: (input.heatSources ?? []).map((s) => ({ ...makeHeatSource(lvl(s.levelId), s.position, s.type), ...s, levelId: lvl(s.levelId) })),
     roomTags: (input.roomTags ?? []).map((t) => ({ ...t, levelId: lvl(t.levelId) })),
-    building: { ...base.building, ...building, ventilation: { ...base.building.ventilation, ...building.ventilation } },
-    simulation: { ...base.simulation, ...input.simulation },
+    building: {
+      ...base.building,
+      ...building,
+      ventilation: { ...base.building.ventilation, ...building.ventilation },
+      roof: { ...base.building.roof, ...building.roof },
+    },
+    simulation: {
+      ...base.simulation,
+      ...input.simulation,
+      schedule: { ...base.simulation.schedule, ...input.simulation?.schedule },
+    },
   }
 }
 
