@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { AlertTriangle, AppWindow, DoorOpen, Flame, Heater, Info, Layers, PenLine, Plus, Trash2 } from 'lucide-react'
+import { AlertTriangle, AppWindow, Check, ClipboardPaste, Copy, DoorOpen, Flame, Heater, Info, Layers, PenLine, Plus, Trash2 } from 'lucide-react'
 import { useActiveLevel, useStore } from '../store/useStore'
 import { useSimulation, useTimeIndex } from '../store/useSimulation'
 import { DEFAULT_UFH, DOOR_PRESETS, FLOOR_COVERINGS, THERMAL_MASS_PRESETS, VENTILATION_PRESETS, WALL_PRESETS, WINDOW_PRESETS } from '../model/defaults'
@@ -165,11 +165,22 @@ function Overview() {
   )
 }
 
-function InspectorHeader({ icon, title, onDelete }: { icon: React.ReactNode; title: string; onDelete?: () => void }) {
+function InspectorHeader({
+  icon,
+  title,
+  onDelete,
+  actions,
+}: {
+  icon: React.ReactNode
+  title: string
+  onDelete?: () => void
+  actions?: React.ReactNode
+}) {
   return (
     <div className="inspector__header">
       <span className="inspector__icon">{icon}</span>
       <h2>{title}</h2>
+      {actions}
       {onDelete && (
         <button className="icon-btn icon-btn--ghost icon-btn--danger" onClick={onDelete} data-tip="Delete  ⌫" aria-label="Delete">
           <Trash2 size={15} />
@@ -705,7 +716,13 @@ function OpeningInspector({ opening, wall }: { opening: Opening; wall: Wall }) {
   const L = wallLength(wall)
   return (
     <>
-      <InspectorHeader icon={isWindow ? <AppWindow size={15} /> : <DoorOpen size={15} />} title={isWindow ? 'Window' : 'Door'} onDelete={del} />
+      <InspectorHeader
+        icon={isWindow ? <AppWindow size={15} /> : <DoorOpen size={15} />}
+        title={isWindow ? 'Window' : 'Door'}
+        onDelete={del}
+        actions={<CopyOpeningButton opening={opening} />}
+      />
+      <OpeningClipboard opening={opening} wall={wall} />
       <Section title="Size">
         <NumberField
           label="Width"
@@ -1340,5 +1357,88 @@ function ClimateDataSection() {
         <WeatherLoader />
       )}
     </Section>
+  )
+}
+
+function CopyOpeningButton({ opening }: { opening: Opening }) {
+  const copy = useStore((s) => s.copyOpening)
+  const [done, setDone] = useState(false)
+  return (
+    <button
+      className="icon-btn icon-btn--ghost"
+      aria-label="Copy settings"
+      data-tip="Copy settings  ⌘C"
+      onClick={() => {
+        copy(opening.id)
+        setDone(true)
+        setTimeout(() => setDone(false), 1200)
+      }}
+    >
+      {done ? <Check size={15} /> : <Copy size={15} />}
+    </button>
+  )
+}
+
+/** Shows the copied window/door settings and where they can be pasted. */
+function OpeningClipboard({ opening, wall }: { opening: Opening; wall: Wall }) {
+  const copied = useStore((s) => s.copiedOpening)
+  const paste = useStore((s) => s.pasteOpening)
+  const openings = useStore((s) => s.house.openings)
+  const walls = useStore((s) => s.house.walls)
+  const [flash, setFlash] = useState<string | null>(null)
+  if (!copied) return null
+  const noun = copied.kind === 'window' ? 'window' : 'door'
+  if (copied.kind !== opening.kind) {
+    return <div className="clipboard clipboard--muted">Copied {noun} settings can only be pasted onto {noun}s.</div>
+  }
+  const levelOf = new Map(walls.map((w) => [w.id, w.levelId]))
+  const same = openings.filter((o) => o.kind === copied.kind)
+  const onFloor = same.filter((o) => levelOf.get(o.wallId) === wall.levelId)
+  const matches =
+    opening.width === copied.width &&
+    opening.height === copied.height &&
+    opening.sill === copied.sill &&
+    opening.uValue === copied.uValue &&
+    opening.gValue === copied.gValue &&
+    opening.overhang === copied.overhang &&
+    opening.overhangGap === copied.overhangGap &&
+    opening.shading === copied.shading
+  const run = (ids: string[]) => {
+    const n = paste(ids)
+    setFlash(`Pasted onto ${n} ${noun}${n === 1 ? '' : 's'}`)
+    setTimeout(() => setFlash(null), 1600)
+  }
+  const preset = (copied.kind === 'window' ? WINDOW_PRESETS : DOOR_PRESETS).find(
+    (p) => p.uValue === copied.uValue && (!('gValue' in p) || p.gValue === copied.gValue),
+  )
+  return (
+    <div className="clipboard">
+      <div className="clipboard__what">
+        <ClipboardPaste size={13} />
+        <span>
+          {copied.width.toFixed(2)} × {copied.height.toFixed(2)} m · {preset?.label ?? `U ${copied.uValue}`}
+          {copied.overhang > 0 ? ` · ${copied.overhang} m overhang` : ''}
+        </span>
+      </div>
+      <div className="clipboard__actions">
+        {flash ? (
+          <span className="clipboard__flash">
+            <Check size={12} /> {flash}
+          </span>
+        ) : (
+          <>
+            <button className="btn btn--xs" disabled={matches} onClick={() => run([opening.id])} data-tip="Paste onto this one  ⌘V">
+              Paste here
+            </button>
+            <button className="btn btn--xs" onClick={() => run(onFloor.map((o) => o.id))}>
+              This floor ({onFloor.length})
+            </button>
+            <button className="btn btn--xs" onClick={() => run(same.map((o) => o.id))}>
+              All {noun}s ({same.length})
+            </button>
+          </>
+        )}
+      </div>
+    </div>
   )
 }

@@ -552,3 +552,13 @@ kbd {
 .weather-start select { flex: 1; height: 26px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); padding: 0 4px; }
 .weather-replace summary { cursor: pointer; color: var(--text-2); font-size: 12px; padding: 2px 0; }
 .weather-replace[open] summary { margin-bottom: 6px; }
+
+/* ---------- clipboard ---------- */
+.clipboard { margin: 6px 14px 4px; padding: 8px 9px; border: 1px dashed #bcd6f6; border-radius: var(--radius); background: var(--accent-soft); display: flex; flex-direction: column; gap: 6px; }
+.clipboard--muted { border-color: var(--border); background: var(--surface-2); color: var(--text-3); font-size: 11.5px; }
+.clipboard__what { display: flex; align-items: center; gap: 6px; color: var(--text-2); font-size: 11.5px; }
+.clipboard__what svg { color: var(--accent); flex: none; }
+.clipboard__actions { display: flex; gap: 4px; flex-wrap: wrap; min-height: 22px; align-items: center; }
+.clipboard__actions .btn--xs { background: var(--surface); }
+.clipboard__actions .btn--xs:disabled { opacity: 0.45; cursor: default; }
+.clipboard__flash { display: inline-flex; align-items: center; gap: 4px; color: #0a7a1e; font-size: 11.5px; font-weight: 500; }

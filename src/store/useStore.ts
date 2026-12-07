@@ -13,7 +13,7 @@ import type {
   Wall,
 } from '../model/types'
 import { DEFAULT_LEVEL_HEIGHT, OPENING_BASE, emptyHouse, makeHeatSource, makeLevel, sampleHouse } from '../model/defaults'
-import { eq, uid } from '../model/geometry'
+import { clampOpeningOffset, eq, uid } from '../model/geometry'
 
 export type Tool = 'select' | 'wall' | 'room' | 'window' | 'door' | 'radiator' | 'heatSource'
 export type ViewMode = '3d' | 'plan'
@@ -44,6 +44,8 @@ interface State {
   showRoof: boolean
 
   scenario: Scenario
+  /** settings copied from a window or door, ready to paste onto others */
+  copiedOpening: CopiedOpening | null
   /** results dock: the short design-day run or the full year */
   resultsPeriod: 'scenario' | 'annual'
   timeIndex: number
@@ -83,6 +85,9 @@ interface Actions {
   updateWalls: (levelId: string, patch: Partial<Wall>) => void
   addOpening: (o: Opening) => void
   updateOpening: (id: string, patch: Partial<Opening>) => void
+  copyOpening: (id: string) => void
+  /** apply the copied settings to these openings (same kind only), as one undo step */
+  pasteOpening: (ids: string[]) => number
   addRadiator: (r: Radiator) => void
   updateRadiator: (id: string, patch: Partial<Radiator>) => void
   placeHeatSource: (levelId: string, p: Vec2) => void
@@ -207,6 +212,7 @@ export const useStore = create<State & Actions>()((set, get) => ({
   showRoof: true,
 
   scenario: 'on',
+  copiedOpening: null,
   resultsPeriod: 'scenario',
   timeIndex: 0,
   playing: false,
@@ -301,6 +307,37 @@ export const useStore = create<State & Actions>()((set, get) => ({
   addOpening: (o) => get().commit((h) => ({ ...h, openings: [...h.openings, o] })),
   updateOpening: (id, patch) =>
     get().commit((h) => ({ ...h, openings: h.openings.map((o) => (o.id === id ? { ...o, ...patch } : o)) })),
+  copyOpening: (id) => {
+    const o = get().house.openings.find((x) => x.id === id)
+    if (!o) return
+    const { kind, width, height, sill, uValue, gValue, overhang, overhangGap, shading } = o
+    set({ copiedOpening: { kind, width, height, sill, uValue, gValue, overhang, overhangGap, shading } })
+  },
+  pasteOpening: (ids) => {
+    const c = get().copiedOpening
+    if (!c) return 0
+    const targets = new Set(ids)
+    let count = 0
+    get().commit((h) => {
+      const walls = new Map(h.walls.map((w) => [w.id, w]))
+      const levelHeight = new Map(h.levels.map((l) => [l.id, l.height]))
+      const { kind: _kind, ...settings } = c
+      void _kind
+      const openings = h.openings.map((o) => {
+        if (!targets.has(o.id) || o.kind !== c.kind) return o
+        const wall = walls.get(o.wallId)
+        if (!wall) return o
+        // Keep the opening on its wall and inside its storey.
+        const maxH = (levelHeight.get(wall.levelId) ?? 2.7) - settings.sill
+        const next = { ...o, ...settings, height: Math.max(0.3, Math.min(settings.height, maxH)) }
+        next.offset = clampOpeningOffset(wall, next.width, o.offset)
+        count++
+        return next
+      })
+      return count ? { ...h, openings } : h
+    })
+    return count
+  },
   addRadiator: (r) => get().commit((h) => ({ ...h, radiators: [...h.radiators, r] })),
   updateRadiator: (id, patch) =>
     get().commit((h) => ({ ...h, radiators: h.radiators.map((r) => (r.id === id ? { ...r, ...patch } : r)) })),
@@ -365,6 +402,9 @@ export const useStore = create<State & Actions>()((set, get) => ({
   },
   loadSample: () => get().loadHouse(sampleHouse()),
 }))
+
+/** The settings of a window or door that copy/paste carries over (not its wall or position). */
+export type CopiedOpening = Pick<Opening, 'kind' | 'width' | 'height' | 'sill' | 'uValue' | 'gValue' | 'overhang' | 'overhangGap' | 'shading'>
 
 function keepLevel(h: House, active: string): { activeLevelId?: string } {
   return h.levels.some((l) => l.id === active) ? {} : { activeLevelId: h.levels[h.levels.length - 1].id }

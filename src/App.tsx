@@ -20,6 +20,14 @@ function useShortcuts() {
         else s.undo()
         return
       }
+      if (mod && (e.key.toLowerCase() === 'c' || e.key.toLowerCase() === 'v') && s.selection?.kind === 'opening') {
+        // Copy/paste window and door settings (not their position).
+        if (window.getSelection()?.toString()) return
+        e.preventDefault()
+        if (e.key.toLowerCase() === 'c') s.copyOpening(s.selection.id)
+        else s.pasteOpening([s.selection.id])
+        return
+      }
       if (mod && e.key.toLowerCase() === 'y') {
         e.preventDefault()
         s.redo()
