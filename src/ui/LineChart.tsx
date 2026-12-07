@@ -28,6 +28,8 @@ interface Props {
   tipLabel?: (t: number) => string
   /** shade the area under the first series */
   area?: boolean
+  /** tooltip value for a specific series (falls back to `format`) */
+  formatSeries?: (v: number, id: string) => string | undefined
 }
 
 const M = { top: 10, right: 14, bottom: 22, left: 40 }
@@ -53,6 +55,7 @@ export function LineChart({
   xTicks: customTicks,
   tipLabel = formatClock,
   area,
+  formatSeries,
 }: Props) {
   const ref = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState({ w: 600, h: 180 })
@@ -234,7 +237,7 @@ export function LineChart({
               <div key={s.id} className="chart__tiprow">
                 <span className={`chart__tipkey ${s.dashed ? 'is-dashed' : ''}`} style={{ borderColor: s.color }} />
                 <span className="chart__tiplabel">{s.label}</span>
-                <span className="chart__tipvalue">{format(s.values[hi])}</span>
+                <span className="chart__tipvalue">{formatSeries?.(s.values[hi], s.id) ?? format(s.values[hi])}</span>
               </div>
             ))}
         </div>

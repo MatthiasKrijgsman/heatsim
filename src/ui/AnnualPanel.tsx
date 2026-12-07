@@ -9,6 +9,7 @@ import { Legend, LineChart, type Series } from './LineChart'
 import { Segmented, Stat } from './controls'
 import { SERIES } from './colors'
 import { fmtW } from './format'
+import { fmtM3, gasM3 } from '../model/gas'
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const MONTH_START = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
@@ -113,9 +114,17 @@ function AnnualResults({ r }: { r: AnnualResult }) {
         <Stat label="Heat demand" value={kwh(t.heat).split(' ')[0]} unit={kwh(t.heat).split(' ')[1]} sub={`${Math.round(t.heat / t.floorArea)} kWh/m² per year`} />
         <Stat
           label={gas ? 'Gas used' : 'Electricity used'}
-          value={kwh(t.input).split(' ')[0]}
-          unit={kwh(t.input).split(' ')[1]}
-          sub={t.fan > 0 ? `+ ${Math.round(t.fan)} kWh fans` : r.sourceType ? `${(t.input / 12).toFixed(0)} kWh per month` : 'No heat source'}
+          value={gas ? fmtM3(gasM3(t.input, s)).split(' ')[0] : kwh(t.input).split(' ')[0]}
+          unit={gas ? 'm³' : kwh(t.input).split(' ')[1]}
+          sub={
+            gas
+              ? `${kwh(t.input)} gas${t.fan > 0 ? ` · + ${Math.round(t.fan)} kWh fans` : ''}`
+              : t.fan > 0
+                ? `+ ${Math.round(t.fan)} kWh fans`
+                : r.sourceType
+                  ? `${(t.input / 12).toFixed(0)} kWh per month`
+                  : 'No heat source'
+          }
         />
         <Stat label="Running cost" value={`€${Math.round(t.cost).toLocaleString()}`} sub={`€${Math.round(t.cost / 12)} per month on average`} />
         <Stat
@@ -129,7 +138,7 @@ function AnnualResults({ r }: { r: AnnualResult }) {
           label="CO₂"
           value={t.co2 >= 1000 ? (t.co2 / 1000).toFixed(2) : Math.round(t.co2).toString()}
           unit={t.co2 >= 1000 ? 't' : 'kg'}
-          sub={`${gas ? s.gasCo2 : s.electricityCo2} kg/kWh ${gas ? 'gas' : 'electricity'}`}
+          sub={gas ? `${s.gasCo2PerM3} kg/m³ gas` : `${s.electricityCo2} kg/kWh electricity`}
         />
         <Stat
           label="Solar gains"
@@ -154,6 +163,7 @@ function AnnualResults({ r }: { r: AnnualResult }) {
 
 function AnnualCharts({ r, chart, setChart }: { r: AnnualResult; chart: AnnualChart; setChart: (c: AnnualChart) => void }) {
   const gas = r.sourceType === 'gasboiler'
+  const sim = useStore((st) => st.house.simulation)
   const monthly: Series[] = useMemo(
     () => [
       { id: 'heat', label: 'Heat delivered', color: SERIES[1], values: r.monthly.map((m) => m.heat) },
@@ -198,7 +208,13 @@ function AnnualCharts({ r, chart, setChart }: { r: AnnualResult; chart: AnnualCh
         <Legend series={chart === 'monthly' ? monthly : chart === 'temps' ? temps : load.series} />
       </div>
       {chart === 'monthly' && (
-        <BarChart categories={MONTHS} series={monthly} format={(v) => `${Math.round(v).toLocaleString()} kWh`} axisFormat={(v) => `${v}`} />
+        <BarChart
+          categories={MONTHS}
+          series={monthly}
+          format={(v) => `${Math.round(v).toLocaleString()} kWh`}
+          axisFormat={(v) => `${v}`}
+          formatSeries={gas ? (v, id) => (id === 'input' ? `${Math.round(v).toLocaleString()} kWh · ${fmtM3(gasM3(v, sim))}` : undefined) : undefined}
+        />
       )}
       {chart === 'temps' && (
         <LineChart

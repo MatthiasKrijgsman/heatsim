@@ -5,6 +5,7 @@ import { useSimulation, useTimeIndex } from '../store/useSimulation'
 import { DEFAULT_UFH, DOOR_PRESETS, FLOOR_COVERINGS, THERMAL_MASS_PRESETS, VENTILATION_PRESETS, WALL_PRESETS, WINDOW_PRESETS } from '../model/defaults'
 import { add, clampOpeningOffset, scale, sub, wallLength } from '../model/geometry'
 import { compassLabel, planAzimuth } from '../sim/solar'
+import { fmtM3, gasM3, gasPricePerKwh } from '../model/gas'
 import { CLIMATE_PROFILES, typicalMonth } from '../sim/climate'
 import { WeatherCard, WeatherLoader } from './WeatherSection'
 import { eavesAlongWall, roofShape } from '../model/roof'
@@ -433,7 +434,20 @@ function HeatSourceInspector({ src }: { src: HeatSource }) {
           <dd>{fmtW(on?.heat[t] ?? 0)}</dd>
           <dt>{isHP ? 'COP' : 'Efficiency'}</dt>
           <dd>{isHP ? effNow.toFixed(2) : `${(effNow * 100).toFixed(0)} %`}</dd>
+          {!isHP && (
+            <>
+              <dt>Gas use</dt>
+              <dd>
+                {fmtM3(gasM3((on?.input[t] ?? 0) / 1000, s))}/h · {fmtW(on?.input[t] ?? 0)}
+              </dd>
+            </>
+          )}
         </dl>
+        {!isHP && (
+          <p className="muted small">
+            €{s.gasPricePerM3.toFixed(2)}/m³ at {s.gasKwhPerM3} kWh/m³ = €{gasPricePerKwh(s).toFixed(3)} per kWh of gas.
+          </p>
+        )}
       </Section>
     </>
   )
@@ -680,7 +694,26 @@ function ClimateTab() {
       </Section>
       <Section title="Energy prices">
         <NumberField label="Electricity" value={s.electricityPrice} step={0.01} min={0} max={2} unit="€/kWh" onChange={(v) => update({ electricityPrice: v })} />
-        <NumberField label="Gas" value={s.gasPrice} step={0.01} min={0} max={2} unit="€/kWh" onChange={(v) => update({ gasPrice: v })} />
+        <NumberField
+          label="Gas"
+          value={s.gasPricePerM3}
+          step={0.01}
+          min={0}
+          max={10}
+          unit="€/m³"
+          hint="Price per cubic metre as on your bill, including taxes"
+          onChange={(v) => update({ gasPricePerM3: v })}
+        />
+        <NumberField
+          label="Gas energy content"
+          value={s.gasKwhPerM3}
+          step={0.01}
+          min={5}
+          max={15}
+          unit="kWh/m³"
+          hint="Calorific value of the gas (upper value, as billed). Dutch Groningen-quality gas ≈ 9.77, high-calorific natural gas ≈ 11"
+          onChange={(v) => update({ gasKwhPerM3: v })}
+        />
         <NumberField
           label="Electricity CO₂"
           value={s.electricityCo2}
@@ -690,7 +723,7 @@ function ClimateTab() {
           unit="kg/kWh"
           onChange={(v) => update({ electricityCo2: v })}
         />
-        <NumberField label="Gas CO₂" value={s.gasCo2} step={0.01} min={0} max={0.5} unit="kg/kWh" onChange={(v) => update({ gasCo2: v })} />
+        <NumberField label="Gas CO₂" value={s.gasCo2PerM3} step={0.01} min={0} max={5} unit="kg/m³" onChange={(v) => update({ gasCo2PerM3: v })} />
       </Section>
     </>
   )

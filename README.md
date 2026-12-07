@@ -33,6 +33,10 @@ Rooms are detected automatically from closed walls. Click a room (or its label) 
 
 **Real weather.** In the Climate tab, under *Climate data*, choose *Real weather*. Then either search a place and year, which downloads that year's hourly data from Open-Meteo (free, no account), or import an EnergyPlus `.epw` file (e.g. from climate.onebuilding.org). The Year view then runs on that weather. Tick *Use for the 48 h run* to drive the short run from a chosen date; *Coldest* jumps to the coldest stretch of the year. Loaded weather is saved with the project, including in exports.
 
+**Gas in m³.** Gas is priced per m³, as on the bill, under *Energy prices* in the Climate tab. A calorific value (default 9.77 kWh/m³, Dutch Groningen-quality gas) converts between m³ and the kWh the simulation works in. Gas CO₂ is given per m³. Wherever gas use is shown it appears in m³: summary figures, the year view, chart tooltips, and the boiler's live gas use in m³/h.
+
+**Copy window settings.** In a window's or door's panel, the copy icon (or ⌘C) copies its size, sill, U-value, g-value, overhang and shading. Paste them onto the selected one (⌘V), on every window on the same floor, or on all windows. Each paste is a single undo step.
+
 **Roof visibility.** With *Full walls* and the top floor selected, the roof icon next to that floor in the floor picker hides or shows the roof.
 
 **Shading & schedule.** Windows can have an overhang (canopy, balcony) and a blinds/screens percentage. The site has a horizon obstruction angle for surrounding buildings. The thermostat can follow a daily schedule: paint the comfort hours in the Climate tab, and outside them the setpoint drops by the setback.

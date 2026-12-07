@@ -192,8 +192,10 @@ export interface SimulationSettings {
   durationHours: number
   /** €/kWh */
   electricityPrice: number
-  /** €/kWh (gas, by energy content) */
-  gasPrice: number
+  /** €/m³ of natural gas (how gas is billed) */
+  gasPricePerM3: number
+  /** energy content of the gas, kWh per m³ (upper/gross calorific value, as on the bill) */
+  gasKwhPerM3: number
   /** site latitude, degrees north */
   latitude: number
   /** compass rotation of the plan: degrees clockwise from "up" to north */
@@ -213,9 +215,10 @@ export interface SimulationSettings {
   climateProfile: string
   /** shift applied to the profile's temperatures, K (e.g. +1 for a warmer future year) */
   climateOffset: number
-  /** kg CO₂ per kWh */
+  /** kg CO₂ per kWh of electricity */
   electricityCo2: number
-  gasCo2: number
+  /** kg CO₂ per m³ of natural gas burned */
+  gasCo2PerM3: number
   /** what drives the Year view: typical climate profile or loaded real weather */
   climateSource: 'profile' | 'weather'
   /** real hourly weather (imported EPW file or downloaded), if loaded */

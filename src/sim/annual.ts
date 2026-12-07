@@ -1,5 +1,6 @@
 import type { House } from '../model/types'
 import { annualClimate } from './climate'
+import { gasCo2PerKwh, gasPricePerKwh } from '../model/gas'
 import { buildNetwork, integrate, steadyLosses } from './simulate'
 import { detectZones } from './zones'
 
@@ -148,8 +149,8 @@ export function runAnnual(house: House): AnnualResult | null {
   )
 
   const kwh = (j: number) => j / 3.6e6
-  const price = src?.type === 'gasboiler' ? s.gasPrice : s.electricityPrice
-  const co2f = src?.type === 'gasboiler' ? s.gasCo2 : s.electricityCo2
+  const price = src?.type === 'gasboiler' ? gasPricePerKwh(s) : s.electricityPrice
+  const co2f = src?.type === 'gasboiler' ? gasCo2PerKwh(s) : s.electricityCo2
   const fanPerHourKwh = net.fan / 1000
 
   const monthly: MonthStats[] = DAYS_IN_MONTH.map((days, m) => {

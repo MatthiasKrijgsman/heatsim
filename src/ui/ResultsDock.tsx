@@ -8,6 +8,7 @@ import { Legend, LineChart, type Series } from './LineChart'
 import { Segmented, Stat } from './controls'
 import { SERIES, SERIES_OTHER } from './colors'
 import { fmtHours, fmtTime, fmtW } from './format'
+import { fmtM3, gasM3 } from '../model/gas'
 
 type ChartMode = 'compare' | 'rooms' | 'power'
 const OUTSIDE_COLOR = '#8a919c'
@@ -143,11 +144,15 @@ export function ResultsDock() {
             />
             <Stat
               label={src?.type === 'gasboiler' ? 'Gas used' : 'Electricity used'}
-              value={sim.on ? sim.on.energyInput.toFixed(1) : '—'}
-              unit="kWh"
+              value={
+                sim.on ? (src?.type === 'gasboiler' ? fmtM3(gasM3(sim.on.energyInput, house.simulation)).split(' ')[0] : sim.on.energyInput.toFixed(1)) : '—'
+              }
+              unit={src?.type === 'gasboiler' ? 'm³' : 'kWh'}
               sub={
                 sim.on
-                  ? `€${sim.on.cost.toFixed(2)}${sim.on.fanEnergy > 0 ? ' incl. fans' : ''} · ${sim.on.energyDelivered.toFixed(1)} kWh heat`
+                  ? src?.type === 'gasboiler'
+                    ? `€${sim.on.cost.toFixed(2)}${sim.on.fanEnergy > 0 ? ' incl. fans' : ''} · ${sim.on.energyInput.toFixed(1)} kWh gas`
+                    : `€${sim.on.cost.toFixed(2)}${sim.on.fanEnergy > 0 ? ' incl. fans' : ''} · ${sim.on.energyDelivered.toFixed(1)} kWh heat`
                   : ''
               }
             />
@@ -221,6 +226,7 @@ function Charts({ mode, setMode }: { mode: ChartMode; setMode: (m: ChartMode) =>
   const setPlaying = useStore((s) => s.setPlaying)
   const setpoint = useStore((s) => s.house.simulation.setpoint)
   const scheduled = useStore((s) => s.house.simulation.schedule.enabled)
+  const simSettings = useStore((s) => s.house.simulation)
   const src = useStore((s) => s.house.heatSources[0])
   const t = useTimeIndex()
   const on = sim.on!
@@ -283,6 +289,11 @@ function Charts({ mode, setMode }: { mode: ChartMode; setMode: (m: ChartMode) =>
         playhead={t}
         onScrub={scrub}
         format={mode === 'power' ? fmtW : tempFmt}
+        formatSeries={
+          mode === 'power' && src?.type === 'gasboiler'
+            ? (v, id) => (id === 'input' ? `${fmtW(v)} · ${fmtM3(gasM3(v / 1000, simSettings))}/h` : undefined)
+            : undefined
+        }
         axisFormat={mode === 'power' ? (v) => (v >= 1000 ? `${(v / 1000).toFixed(v % 1000 ? 1 : 0)}k` : `${v}`) : (v) => `${v}°`}
         refLines={mode === 'power' || scheduled ? [] : [{ value: setpoint, label: `Setpoint ${setpoint}°` }]}
         yMinSpan={mode === 'power' ? 1000 : 6}

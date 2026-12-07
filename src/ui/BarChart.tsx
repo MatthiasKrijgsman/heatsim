@@ -6,6 +6,8 @@ interface Props {
   series: Series[]
   format: (v: number) => string
   axisFormat?: (v: number) => string
+  /** tooltip value for a specific series (falls back to `format`) */
+  formatSeries?: (v: number, id: string) => string | undefined
 }
 
 const M = { top: 10, right: 14, bottom: 22, left: 44 }
@@ -18,7 +20,7 @@ function niceStep(span: number, target: number) {
 }
 
 /** Responsive grouped bar chart with per-category hover tooltip. */
-export function BarChart({ categories, series, format, axisFormat = format }: Props) {
+export function BarChart({ categories, series, format, axisFormat = format, formatSeries }: Props) {
   const ref = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState({ w: 600, h: 180 })
   const [hover, setHover] = useState<number | null>(null)
@@ -105,7 +107,7 @@ export function BarChart({ categories, series, format, axisFormat = format }: Pr
             <div key={s.id} className="chart__tiprow">
               <span className="chart__tipswatch" style={{ background: s.color }} />
               <span className="chart__tiplabel">{s.label}</span>
-              <span className="chart__tipvalue">{format(s.values[hover])}</span>
+              <span className="chart__tipvalue">{formatSeries?.(s.values[hover], s.id) ?? format(s.values[hover])}</span>
             </div>
           ))}
         </div>

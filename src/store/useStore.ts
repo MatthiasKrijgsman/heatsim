@@ -167,9 +167,20 @@ export function normalize(input: AnyHouse): House {
     simulation: {
       ...base.simulation,
       ...input.simulation,
+      ...migrateGas(input.simulation as (Partial<SimulationSettings> & { gasPrice?: number; gasCo2?: number }) | undefined),
       schedule: { ...base.simulation.schedule, ...input.simulation?.schedule },
     },
   }
+}
+
+/** v4 and older priced gas per kWh; it is now billed per m³. */
+function migrateGas(sim: (Partial<SimulationSettings> & { gasPrice?: number; gasCo2?: number }) | undefined): Partial<SimulationSettings> {
+  if (!sim) return {}
+  const kwhPerM3 = sim.gasKwhPerM3 ?? 9.77
+  const out: Partial<SimulationSettings> = {}
+  if (sim.gasPricePerM3 === undefined && sim.gasPrice !== undefined) out.gasPricePerM3 = Math.round(sim.gasPrice * kwhPerM3 * 100) / 100
+  if (sim.gasCo2PerM3 === undefined && sim.gasCo2 !== undefined) out.gasCo2PerM3 = Math.round(sim.gasCo2 * kwhPerM3 * 100) / 100
+  return out
 }
 
 /** Move a wall endpoint along with every endpoint on the same level that coincides with it. */

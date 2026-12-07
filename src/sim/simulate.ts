@@ -17,6 +17,7 @@ import { GLASS_FRACTION, planAzimuth, shadedIrradiance, type WindowShade } from 
 import { eavesAlongWall, roofShape } from '../model/roof'
 import type { Boundary } from '../model/types'
 import { scenarioClimate, type Climate } from './climate'
+import { gasPricePerKwh } from '../model/gas'
 import type { Room, ZoneModel } from './zones'
 
 /**
@@ -518,7 +519,7 @@ function runScenario(house: House, net: Network, heating: boolean, losses: RoomL
 
   const kwh = (j: number) => j / 3.6e6
   const inKwh = kwh(energyInput)
-  const price = src?.type === 'gasboiler' ? s.gasPrice : s.electricityPrice
+  const price = src?.type === 'gasboiler' ? gasPricePerKwh(s) : s.electricityPrice
   const fanKwh = (net.fan * totalSeconds) / 3.6e6
   const secs = Math.max(1, totalSeconds)
   lastSolar = {
