@@ -46,6 +46,8 @@ interface State {
   scenario: Scenario
   /** settings copied from a window or door, ready to paste onto others */
   copiedOpening: CopiedOpening | null
+  /** settings copied from a radiator */
+  copiedRadiator: CopiedRadiator | null
   /** results dock: the short design-day run or the full year */
   resultsPeriod: 'scenario' | 'annual'
   timeIndex: number
@@ -88,6 +90,9 @@ interface Actions {
   copyOpening: (id: string) => void
   /** apply the copied settings to these openings (same kind only), as one undo step */
   pasteOpening: (ids: string[]) => number
+  copyRadiator: (id: string) => void
+  /** apply the copied radiator size and output to these radiators, as one undo step */
+  pasteRadiator: (ids: string[]) => number
   addRadiator: (r: Radiator) => void
   updateRadiator: (id: string, patch: Partial<Radiator>) => void
   placeHeatSource: (levelId: string, p: Vec2) => void
@@ -224,6 +229,7 @@ export const useStore = create<State & Actions>()((set, get) => ({
 
   scenario: 'on',
   copiedOpening: null,
+  copiedRadiator: null,
   resultsPeriod: 'scenario',
   timeIndex: 0,
   playing: false,
@@ -350,6 +356,26 @@ export const useStore = create<State & Actions>()((set, get) => ({
     return count
   },
   addRadiator: (r) => get().commit((h) => ({ ...h, radiators: [...h.radiators, r] })),
+  copyRadiator: (id) => {
+    const r = get().house.radiators.find((x) => x.id === id)
+    if (!r) return
+    set({ copiedRadiator: { width: r.width, height: r.height, ratedOutput: r.ratedOutput } })
+  },
+  pasteRadiator: (ids) => {
+    const c = get().copiedRadiator
+    if (!c) return 0
+    const targets = new Set(ids)
+    let count = 0
+    get().commit((h) => {
+      const radiators = h.radiators.map((r) => {
+        if (!targets.has(r.id)) return r
+        count++
+        return { ...r, ...c }
+      })
+      return count ? { ...h, radiators } : h
+    })
+    return count
+  },
   updateRadiator: (id, patch) =>
     get().commit((h) => ({ ...h, radiators: h.radiators.map((r) => (r.id === id ? { ...r, ...patch } : r)) })),
   placeHeatSource: (levelId, p) => {
@@ -416,6 +442,9 @@ export const useStore = create<State & Actions>()((set, get) => ({
 
 /** The settings of a window or door that copy/paste carries over (not its wall or position). */
 export type CopiedOpening = Pick<Opening, 'kind' | 'width' | 'height' | 'sill' | 'uValue' | 'gValue' | 'overhang' | 'overhangGap' | 'shading'>
+
+/** The settings of a radiator that copy/paste carries over (not where it hangs). */
+export type CopiedRadiator = Pick<Radiator, 'width' | 'height' | 'ratedOutput'>
 
 function keepLevel(h: House, active: string): { activeLevelId?: string } {
   return h.levels.some((l) => l.id === active) ? {} : { activeLevelId: h.levels[h.levels.length - 1].id }

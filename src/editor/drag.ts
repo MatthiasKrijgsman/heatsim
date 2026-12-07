@@ -9,20 +9,29 @@ export type DragTarget =
   | { kind: 'heatSource'; id: string }
   | { kind: 'joint'; id: string; from: Vec2 }
 
+/** Pointer movement (px) before a press on an object turns into a drag; less is a click. */
+export const DRAG_THRESHOLD = 5
+
 export interface DragState {
   target: DragTarget
-  /** ground point where the drag started */
-  origin: Vec2
+  /** screen position of the press */
+  screen: { x: number; y: number }
+  /**
+   * Ground-plane point under the pointer when the drag became active. Moves
+   * are applied as the offset from here, so objects don't jump to wherever
+   * the pointer ray happens to hit the floor.
+   */
+  origin: Vec2 | null
   /** for joints: where the joint currently is */
   current?: Vec2
 }
 
-/** Active drag gesture; OrbitControls are disabled while it is set. */
+/** Pending or active drag gesture; OrbitControls are disabled while it is set. */
 export const useDrag = create<{ drag: DragState | null }>(() => ({ drag: null }))
 
-export function startDrag(target: DragTarget, origin: Vec2) {
+export function startDrag(target: DragTarget, clientX: number, clientY: number) {
   useStore.getState().beginGesture()
-  useDrag.setState({ drag: { target, origin, current: target.kind === 'joint' ? target.from : undefined } })
+  useDrag.setState({ drag: { target, screen: { x: clientX, y: clientY }, origin: null, current: target.kind === 'joint' ? target.from : undefined } })
 }
 
 export function endDrag() {

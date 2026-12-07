@@ -35,7 +35,9 @@ Rooms are detected automatically from closed walls. Click a room (or its label) 
 
 **Gas in m³.** Gas is priced per m³, as on the bill, under *Energy prices* in the Climate tab. A calorific value (default 9.77 kWh/m³, Dutch Groningen-quality gas) converts between m³ and the kWh the simulation works in. Gas CO₂ is given per m³. Wherever gas use is shown it appears in m³: summary figures, the year view, chart tooltips, and the boiler's live gas use in m³/h.
 
-**Copy window settings.** In a window's or door's panel, the copy icon (or ⌘C) copies its size, sill, U-value, g-value, overhang and shading. Paste them onto the selected one (⌘V), on every window on the same floor, or on all windows. Each paste is a single undo step.
+**Copy settings.** In a window, door or radiator panel, the copy icon (or ⌘C) copies its settings, not its position. For windows and doors: size, sill, U-value, g-value, overhang and shading. For radiators: size and rated output. Paste them onto the selected one (⌘V), or onto all in the same room (radiators), on the same floor, or everywhere. Each paste is a single undo step.
+
+**Clicking vs dragging.** A press on an object becomes a drag only after the pointer moves about 5 px. Drags move objects by the pointer's movement rather than snapping to where the ray hits the floor. Windows, doors and radiators stay on their current wall unless dragged clearly onto another one.
 
 **Roof visibility.** With *Full walls* and the top floor selected, the roof icon next to that floor in the floor picker hides or shows the roof.
 

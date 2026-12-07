@@ -9,6 +9,7 @@ import {
   dist,
   eq,
   nearestWall,
+  pointOnWall,
   radiatorPlacement,
   snapPoint,
   snapToGrid,
@@ -18,7 +19,7 @@ import {
 } from '../model/geometry'
 import { moveJoint, useStore } from '../store/useStore'
 import { ACCENT, WARM } from '../ui/colors'
-import { endDrag, useDrag } from './drag'
+import { DRAG_THRESHOLD, endDrag, useDrag } from './drag'
 import { HeatSourceMesh, OpeningMesh, RadiatorMesh } from './Objects'
 import { useActiveLevelView, useLevelBelow } from './display'
 
@@ -123,7 +124,14 @@ export function ToolLayer() {
       shift.current = e.shiftKey
       const p = groundAt(e)
       if (!p) return
-      if (useDrag.getState().drag) {
+      const drag = useDrag.getState().drag
+      if (drag) {
+        if (!drag.origin) {
+          // A press only becomes a drag after the pointer really moves; until then it's a click.
+          if (Math.hypot(e.clientX - drag.screen.x, e.clientY - drag.screen.y) < DRAG_THRESHOLD) return
+          useDrag.setState({ drag: { ...drag, origin: p } })
+          return
+        }
         applyDrag(p)
         return
       }
@@ -137,34 +145,47 @@ export function ToolLayer() {
 
     const applyDrag = (p: Vec2) => {
       const drag = useDrag.getState().drag!
+      if (!drag.origin) return
       const st = useStore.getState()
       const h0 = st.gestureStart ?? st.house
       const t = drag.target
       const { walls, levelId } = live.current
+      // Everything moves by the pointer's offset since the drag began, not to the raw floor point.
+      const d = { x: p.x - drag.origin.x, y: p.y - drag.origin.y }
+      const free = !st.snap || shift.current
+      // Prefer the object's current wall while the pointer stays near it, so a wobble can't hop walls.
+      const wallHit = (pt: Vec2, current: Wall | undefined, reach: number) =>
+        (current && nearestWall(pt, [current], 0.6)) || nearestWall(pt, walls, reach)
       if (t.kind === 'joint') {
         const from = drag.current!
-        const s = snap(p, undefined, (w) => w.levelId === levelId && (eq(w.a, from, 1e-4) || eq(w.b, from, 1e-4)))
+        const target = { x: t.from.x + d.x, y: t.from.y + d.y }
+        const s = snap(target, undefined, (w) => w.levelId === levelId && (eq(w.a, from, 1e-4) || eq(w.b, from, 1e-4)))
         if (eq(s.point, from)) return
         st.updateGesture((h) => moveJoint(h, levelId, from, s.point))
         useDrag.setState({ drag: { ...drag, current: s.point } })
       } else if (t.kind === 'wall') {
         const w0 = h0.walls.find((w) => w.id === t.id)
         if (!w0) return
-        const raw = { x: p.x - drag.origin.x, y: p.y - drag.origin.y }
-        const d = st.snap && !shift.current ? snapToGrid(raw, st.gridSize) : raw
-        const a = { x: w0.a.x + d.x, y: w0.a.y + d.y }
-        const b = { x: w0.b.x + d.x, y: w0.b.y + d.y }
+        const dd = free ? d : snapToGrid(d, st.gridSize)
+        const a = { x: w0.a.x + dd.x, y: w0.a.y + dd.y }
+        const b = { x: w0.b.x + dd.x, y: w0.b.y + dd.y }
         st.updateGesture(() => moveJoint(moveJoint(h0, levelId, w0.a, a), levelId, w0.b, b))
       } else if (t.kind === 'radiator') {
         const r0 = h0.radiators.find((r) => r.id === t.id)
-        const hitW = nearestWall(p, walls, 1.5)
-        if (!r0 || !hitW) return
+        if (!r0) return
+        const pt = { x: r0.position.x + d.x, y: r0.position.y + d.y }
+        const current = nearestWall(r0.position, walls, 1)?.wall
+        const hitW = wallHit(pt, current, 1.5)
+        if (!hitW) return
         const place = radiatorPlacement(hitW, r0.width)
         st.updateGesture((h) => ({ ...h, radiators: h.radiators.map((r) => (r.id === t.id ? { ...r, ...place } : r)) }))
       } else if (t.kind === 'opening') {
         const o0 = h0.openings.find((o) => o.id === t.id)
-        const hitW = nearestWall(p, walls, 1.0)
-        if (!o0 || !hitW) return
+        const w0 = o0 && walls.find((w) => w.id === o0.wallId)
+        if (!o0 || !w0) return
+        const start = pointOnWall(w0, o0.offset)
+        const hitW = wallHit({ x: start.x + d.x, y: start.y + d.y }, w0, 1.0)
+        if (!hitW) return
         const place = openingPlacement(hitW, o0.width, st.house.openings, o0.id)
         if (!place.valid) return
         st.updateGesture((h) => ({
@@ -172,7 +193,10 @@ export function ToolLayer() {
           openings: h.openings.map((o) => (o.id === t.id ? { ...o, wallId: place.wall.id, offset: place.offset } : o)),
         }))
       } else if (t.kind === 'heatSource') {
-        const q = st.snap && !shift.current ? snapToGrid(p, st.gridSize) : p
+        const s0 = h0.heatSources.find((s) => s.id === t.id)
+        if (!s0) return
+        const raw = { x: s0.position.x + d.x, y: s0.position.y + d.y }
+        const q = free ? raw : snapToGrid(raw, st.gridSize)
         st.updateGesture((h) => ({ ...h, heatSources: h.heatSources.map((s) => (s.id === t.id ? { ...s, position: q } : s)) }))
       }
     }

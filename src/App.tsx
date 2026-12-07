@@ -20,12 +20,14 @@ function useShortcuts() {
         else s.undo()
         return
       }
-      if (mod && (e.key.toLowerCase() === 'c' || e.key.toLowerCase() === 'v') && s.selection?.kind === 'opening') {
-        // Copy/paste window and door settings (not their position).
+      const sel = s.selection
+      if (mod && (e.key.toLowerCase() === 'c' || e.key.toLowerCase() === 'v') && (sel?.kind === 'opening' || sel?.kind === 'radiator')) {
+        // Copy/paste window, door and radiator settings (not their position).
         if (window.getSelection()?.toString()) return
         e.preventDefault()
-        if (e.key.toLowerCase() === 'c') s.copyOpening(s.selection.id)
-        else s.pasteOpening([s.selection.id])
+        const copy = e.key.toLowerCase() === 'c'
+        if (sel.kind === 'opening') copy ? s.copyOpening(sel.id) : s.pasteOpening([sel.id])
+        else copy ? s.copyRadiator(sel.id) : s.pasteRadiator([sel.id])
         return
       }
       if (mod && e.key.toLowerCase() === 'y') {

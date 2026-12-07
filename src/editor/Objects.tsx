@@ -37,9 +37,11 @@ function useInteractive(kind: InteractiveKind, id: string, enabled: boolean) {
             if (e.button !== 0) return
             e.stopPropagation()
             // Walls only drag once selected, so orbiting over walls still works.
-            if (kind !== 'wall' || selected) startDrag({ kind, id }, { x: e.point.x, y: e.point.z })
+            if (kind !== 'wall' || selected) startDrag({ kind, id }, e.nativeEvent.clientX, e.nativeEvent.clientY)
             select({ kind, id })
           },
+          // The click must not fall through to the floor (or wall) behind, which would select that instead.
+          onClick: (e: ThreeEvent<MouseEvent>) => e.stopPropagation(),
         }
       : {},
   }
@@ -145,6 +147,10 @@ export function OpeningMesh({
   const h = Math.max(0, visTop - opening.sill)
   const isWindow = opening.kind === 'window'
   const t = wall.thickness
+  // Pick box: when the cutaway slices through the opening, reach above the wall's own pick box so
+  // clicks from above land on the opening rather than the wall around it.
+  const cut = visTop >= view.displayHeight - 1e-3
+  const hitH = Math.max(0.2, (cut ? view.displayHeight + 0.06 : visTop) - opening.sill)
   const accent = invalid ? '#dc3c3d' : ACCENT
   const edge = selected ? ACCENT : hovered ? '#374151' : isWindow ? '#7d9fc4' : '#9a8f7e'
   const mid: [number, number, number] = [(wall.a.x + wall.b.x) / 2, 0, (wall.a.y + wall.b.y) / 2]
@@ -189,8 +195,8 @@ export function OpeningMesh({
       )}
       {/* pick target, slightly fatter than the wall's so openings win over their wall */}
       {!ghost && view.active && (
-        <mesh position={[x, opening.sill + Math.max(h, 0.2) / 2, 0]} {...handlers}>
-          <boxGeometry args={[w, Math.max(h, 0.2), Math.max(t, 0.34) + 0.08]} />
+        <mesh position={[x, opening.sill + hitH / 2, 0]} {...handlers}>
+          <boxGeometry args={[w, hitH, Math.max(t, 0.34) + 0.08]} />
           <meshBasicMaterial transparent opacity={0} depthWrite={false} colorWrite={false} />
         </mesh>
       )}
@@ -245,8 +251,9 @@ function JointHandle({ p, height }: { p: Vec2; height: number }) {
       onPointerDown={(e) => {
         if (e.button !== 0) return
         e.stopPropagation()
-        startDrag({ kind: 'joint', id: '', from: p }, p)
+        startDrag({ kind: 'joint', id: '', from: p }, e.nativeEvent.clientX, e.nativeEvent.clientY)
       }}
+      onClick={(e) => e.stopPropagation()}
     >
       <cylinderGeometry args={[0.16, 0.16, 0.04, 24]} />
       <meshBasicMaterial color={hovered ? ACCENT : '#ffffff'} />

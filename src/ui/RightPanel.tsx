@@ -285,6 +285,7 @@ function WallInspector({ wall }: { wall: Wall }) {
 
 function RadiatorInspector({ r }: { r: Radiator }) {
   const update = useStore((s) => s.updateRadiator)
+  const copyRadiator = useStore((s) => s.copyRadiator)
   const del = useStore((s) => s.deleteSelection)
   const sim = useSimulation()
   const house = useStore((s) => s.house)
@@ -296,7 +297,8 @@ function RadiatorInspector({ r }: { r: Radiator }) {
   const atFlow = src ? radiatorOutput(r, flow, src.systemDeltaT, room?.setpoint ?? house.simulation.setpoint) : 0
   return (
     <>
-      <InspectorHeader icon={<Heater size={15} />} title="Radiator" onDelete={del} />
+      <InspectorHeader icon={<Heater size={15} />} title="Radiator" onDelete={del} actions={<CopyButton onCopy={() => copyRadiator(r.id)} />} />
+      <RadiatorClipboard r={r} />
       <Section title="Size">
         <NumberField label="Width" value={r.width} step={0.1} min={0.3} max={4} unit="m" onChange={(v) => update(r.id, { width: v })} />
         <NumberField label="Height" value={r.height} step={0.05} min={0.2} max={2} unit="m" onChange={(v) => update(r.id, { height: v })} />
@@ -1395,6 +1397,10 @@ function ClimateDataSection() {
 
 function CopyOpeningButton({ opening }: { opening: Opening }) {
   const copy = useStore((s) => s.copyOpening)
+  return <CopyButton onCopy={() => copy(opening.id)} />
+}
+
+function CopyButton({ onCopy }: { onCopy: () => void }) {
   const [done, setDone] = useState(false)
   return (
     <button
@@ -1402,7 +1408,7 @@ function CopyOpeningButton({ opening }: { opening: Opening }) {
       aria-label="Copy settings"
       data-tip="Copy settings  ⌘C"
       onClick={() => {
-        copy(opening.id)
+        onCopy()
         setDone(true)
         setTimeout(() => setDone(false), 1200)
       }}
@@ -1468,6 +1474,59 @@ function OpeningClipboard({ opening, wall }: { opening: Opening; wall: Wall }) {
             </button>
             <button className="btn btn--xs" onClick={() => run(same.map((o) => o.id))}>
               All {noun}s ({same.length})
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** Shows the copied radiator settings and where they can be pasted. */
+function RadiatorClipboard({ r }: { r: Radiator }) {
+  const copied = useStore((s) => s.copiedRadiator)
+  const paste = useStore((s) => s.pasteRadiator)
+  const radiators = useStore((s) => s.house.radiators)
+  const sim = useSimulation()
+  const [flash, setFlash] = useState<string | null>(null)
+  if (!copied) return null
+  const room = sim.zones.rooms.find((x) => x.radiatorIds.includes(r.id))
+  const inRoom = room ? radiators.filter((x) => room.radiatorIds.includes(x.id)) : []
+  const onFloor = radiators.filter((x) => x.levelId === r.levelId)
+  const matches = r.width === copied.width && r.height === copied.height && r.ratedOutput === copied.ratedOutput
+  const run = (ids: string[]) => {
+    const n = paste(ids)
+    setFlash(`Pasted onto ${n} radiator${n === 1 ? '' : 's'}`)
+    setTimeout(() => setFlash(null), 1600)
+  }
+  return (
+    <div className="clipboard">
+      <div className="clipboard__what">
+        <ClipboardPaste size={13} />
+        <span>
+          {copied.width.toFixed(2)} × {copied.height.toFixed(2)} m · {Math.round(copied.ratedOutput).toLocaleString()} W at ΔT50
+        </span>
+      </div>
+      <div className="clipboard__actions">
+        {flash ? (
+          <span className="clipboard__flash">
+            <Check size={12} /> {flash}
+          </span>
+        ) : (
+          <>
+            <button className="btn btn--xs" disabled={matches} onClick={() => run([r.id])} data-tip="Paste onto this one  ⌘V">
+              Paste here
+            </button>
+            {room && inRoom.length > 1 && (
+              <button className="btn btn--xs" onClick={() => run(inRoom.map((x) => x.id))}>
+                {room.name} ({inRoom.length})
+              </button>
+            )}
+            <button className="btn btn--xs" onClick={() => run(onFloor.map((x) => x.id))}>
+              This floor ({onFloor.length})
+            </button>
+            <button className="btn btn--xs" onClick={() => run(radiators.map((x) => x.id))}>
+              All ({radiators.length})
             </button>
           </>
         )}
