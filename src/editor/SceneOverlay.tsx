@@ -1,0 +1,51 @@
+import { useStore } from '../store/useStore'
+import { useSimulation, useTimeIndex } from '../store/useSimulation'
+import { tempCSS } from '../ui/colors'
+import { Anchor } from './overlay'
+import { useToolState } from './ToolLayer'
+
+/** DOM labels drawn over the canvas: room names + temperatures, heat source tag, drawing measurements. */
+export function SceneOverlay() {
+  const sim = useSimulation()
+  const scenario = useStore((s) => s.scenario)
+  const tool = useStore((s) => s.tool)
+  const select = useStore((s) => s.select)
+  const selection = useStore((s) => s.selection)
+  const sources = useStore((s) => s.house.heatSources)
+  const measure = useToolState((s) => s.measure)
+  const t = useTimeIndex()
+  const res = scenario === 'on' ? sim.on : sim.off
+  const heating = scenario === 'on' && (sim.on?.heat[t] ?? 0) > 1
+
+  return (
+    <div className="scene-overlay">
+      {sim.zones.rooms.map((r, i) => {
+        const temp = res ? res.rooms[i][t] : r.setpoint
+        const sel = selection?.kind === 'room' && selection.id === r.key
+        return (
+          <Anchor key={r.key} position={[r.label.x, 0.05, r.label.y]}>
+            <button
+              className={`room-label ${sel ? 'room-label--selected' : ''}`}
+              style={{ pointerEvents: tool === 'select' ? 'auto' : 'none' }}
+              onClick={() => select({ kind: 'room', id: r.key })}
+            >
+              <span className="room-label__dot" style={{ background: tempCSS(temp, r.setpoint) }} />
+              <span className="room-label__name">{r.name}</span>
+              <span className="room-label__temp">{temp.toFixed(1)}°</span>
+            </button>
+          </Anchor>
+        )
+      })}
+      {sources.map((s) => (
+        <Anchor key={s.id} position={[s.position.x, s.type === 'heatpump' ? 1.4 : 1.25, s.position.y]}>
+          <div className={`tag-pill ${heating ? 'tag-pill--warm' : ''}`}>{s.type === 'heatpump' ? 'Heat pump' : 'Gas boiler'}</div>
+        </Anchor>
+      ))}
+      {measure && (
+        <Anchor position={measure.position}>
+          <div className="measure">{measure.text}</div>
+        </Anchor>
+      )}
+    </div>
+  )
+}

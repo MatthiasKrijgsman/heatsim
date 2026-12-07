@@ -1,0 +1,234 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { ChevronDown, ChevronUp, Flame, Pause, Play, Snowflake } from 'lucide-react'
+import { useStore } from '../store/useStore'
+import { useSimulation, useTimeIndex } from '../store/useSimulation'
+import { Legend, LineChart, type Series } from './LineChart'
+import { Segmented, Stat } from './controls'
+import { SERIES, SERIES_OTHER } from './colors'
+import { fmtHours, fmtTime, fmtW } from './format'
+
+type ChartMode = 'compare' | 'rooms' | 'power'
+const OUTSIDE_COLOR = '#8a919c'
+const PLAY_SECONDS = 14
+
+function usePlayback(count: number) {
+  const playing = useStore((s) => s.playing)
+  useEffect(() => {
+    if (!playing || count < 2) return
+    let raf = 0
+    let last = performance.now()
+    let acc = useStore.getState().timeIndex
+    if (acc >= count - 1) acc = 0
+    const tick = (now: number) => {
+      acc += ((now - last) / 1000) * (count / PLAY_SECONDS)
+      last = now
+      if (acc >= count - 1) acc = 0
+      useStore.getState().setTimeIndex(Math.floor(acc))
+      raf = requestAnimationFrame(tick)
+    }
+    raf = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(raf)
+  }, [playing, count])
+}
+
+export function ResultsDock() {
+  const sim = useSimulation()
+  const open = useStore((s) => s.dockOpen)
+  const setOpen = useStore((s) => s.setDockOpen)
+  const scenario = useStore((s) => s.scenario)
+  const setScenario = useStore((s) => s.setScenario)
+  const playing = useStore((s) => s.playing)
+  const setPlaying = useStore((s) => s.setPlaying)
+  const setTimeIndex = useStore((s) => s.setTimeIndex)
+  const house = useStore((s) => s.house)
+  const t = useTimeIndex()
+  const [mode, setMode] = useState<ChartMode>('compare')
+  const count = sim.sampleCount
+  usePlayback(count)
+
+  const res = scenario === 'on' ? sim.on : sim.off
+  const src = house.heatSources[0]
+  const setpoint = house.simulation.setpoint
+
+  return (
+    <section className={`dock ${open ? '' : 'dock--closed'}`}>
+      <div className="dock__bar">
+        <Segmented
+          value={scenario}
+          onChange={setScenario}
+          options={[
+            { value: 'on', label: <><Flame size={13} /> Heating on</>, title: 'Show the scenario with the heat source running' },
+            { value: 'off', label: <><Snowflake size={13} /> Heating off</>, title: 'Show the scenario with the heat source disabled' },
+          ]}
+        />
+        <button className="play-btn" onClick={() => setPlaying(!playing)} disabled={count < 2} aria-label={playing ? 'Pause' : 'Play'} data-tip={playing ? 'Pause  Space' : 'Play  Space'}>
+          {playing ? <Pause size={14} /> : <Play size={14} />}
+        </button>
+        <div className="timeline">
+          <input
+            type="range"
+            min={0}
+            max={Math.max(0, count - 1)}
+            value={t}
+            onChange={(e) => {
+              setPlaying(false)
+              setTimeIndex(+e.target.value)
+            }}
+            style={{ ['--p' as string]: `${count > 1 ? (t / (count - 1)) * 100 : 0}%` }}
+            aria-label="Simulation time"
+          />
+        </div>
+        <div className="dock__now">
+          <span className="dock__time">{res ? fmtTime(res.times[t]) : '—'}</span>
+          <span className="dock__outside">{res ? `${res.outside[t].toFixed(1)} °C outside` : ''}</span>
+        </div>
+        <button className="icon-btn icon-btn--ghost" onClick={() => setOpen(!open)} aria-label={open ? 'Collapse results' : 'Expand results'} data-tip={open ? 'Hide results' : 'Show results'}>
+          {open ? <ChevronDown size={16} /> : <ChevronUp size={16} />}
+        </button>
+      </div>
+      {open && (
+        <div className="dock__body">
+          <div className="kpis">
+            <Stat
+              label={`Heat loss @ ${house.simulation.outsideMean}°C`}
+              value={sim.on ? fmtW(sim.lossTotals.total).replace(/ (k?W)$/, '') : '—'}
+              unit={sim.on ? fmtW(sim.lossTotals.total).split(' ')[1] : ''}
+              sub={`${sim.hlc.toFixed(0)} W/K`}
+            />
+            <Stat
+              label={src?.type === 'gasboiler' ? 'Gas used' : 'Electricity used'}
+              value={sim.on ? sim.on.energyInput.toFixed(1) : '—'}
+              unit="kWh"
+              sub={sim.on ? `€${sim.on.cost.toFixed(2)} · ${sim.on.energyDelivered.toFixed(1)} kWh heat` : ''}
+            />
+            <Stat
+              label={src?.type === 'gasboiler' ? 'Efficiency' : 'Average COP'}
+              value={sim.on && sim.on.efficiency ? (src?.type === 'gasboiler' ? (sim.on.efficiency * 100).toFixed(0) : sim.on.efficiency.toFixed(2)) : '—'}
+              unit={src?.type === 'gasboiler' && sim.on?.efficiency ? '%' : ''}
+              sub={src ? `${(src.capacity / 1000).toFixed(1)} kW ${src.type === 'heatpump' ? 'heat pump' : 'boiler'}` : 'No heat source'}
+            />
+            <Stat
+              label="Coldest room · on"
+              value={sim.on ? sim.on.minTemp.toFixed(1) : '—'}
+              unit="°C"
+              tone={sim.on && sim.on.maxDeficit > 1 ? 'warn' : undefined}
+              sub={
+                sim.on
+                  ? sim.on.hoursUnderheated > 0
+                    ? `${fmtHours(sim.on.hoursUnderheated)} >1 K below setpoint`
+                    : 'All rooms hold setpoint'
+                  : ''
+              }
+            />
+            <Stat
+              label={`After ${house.simulation.durationHours} h · off`}
+              value={sim.off ? sim.off.finalAverage.toFixed(1) : '—'}
+              unit="°C"
+              sub={sim.off ? (sim.off.hoursTo16 !== null ? `Below 16 °C after ${fmtHours(sim.off.hoursTo16)}` : 'Stays above 16 °C') : ''}
+            />
+            <Stat
+              label="Coldest room · off"
+              value={sim.off ? sim.off.minTemp.toFixed(1) : '—'}
+              unit="°C"
+              sub={sim.off ? `${(setpoint - sim.off.finalAverage).toFixed(1)} K average drop` : ''}
+            />
+          </div>
+          <div className="dock__chart">
+            {sim.on && sim.off ? (
+              <Charts mode={mode} setMode={setMode} />
+            ) : (
+              <div className="empty">{sim.warnings[0]?.text ?? 'Nothing to simulate yet.'}</div>
+            )}
+          </div>
+        </div>
+      )}
+    </section>
+  )
+}
+
+function Charts({ mode, setMode }: { mode: ChartMode; setMode: (m: ChartMode) => void }) {
+  const sim = useSimulation()
+  const scenario = useStore((s) => s.scenario)
+  const setTimeIndex = useStore((s) => s.setTimeIndex)
+  const setPlaying = useStore((s) => s.setPlaying)
+  const setpoint = useStore((s) => s.house.simulation.setpoint)
+  const src = useStore((s) => s.house.heatSources[0])
+  const t = useTimeIndex()
+  const on = sim.on!
+  const off = sim.off!
+  const res = scenario === 'on' ? on : off
+
+  const series: Series[] = useMemo(() => {
+    const outside: Series = { id: 'out', label: 'Outside', color: OUTSIDE_COLOR, values: on.outside, dashed: true, width: 1.5 }
+    if (mode === 'compare') {
+      return [
+        { id: 'on', label: 'Indoor avg · heating on', color: SERIES[1], values: on.average },
+        { id: 'off', label: 'Indoor avg · heating off', color: SERIES[0], values: off.average },
+        outside,
+      ]
+    }
+    if (mode === 'rooms') {
+      const rooms = sim.zones.rooms.map((r, i) => ({
+        id: r.key,
+        label: r.name,
+        color: i < SERIES.length ? SERIES[i] : SERIES_OTHER,
+        values: res.rooms[i],
+        width: i < SERIES.length ? 2 : 1.25,
+      }))
+      return [...rooms, outside]
+    }
+    return [
+      { id: 'heat', label: 'Heat delivered', color: SERIES[1], values: on.heat },
+      { id: 'input', label: src?.type === 'gasboiler' ? 'Gas input' : 'Electric input', color: SERIES[0], values: on.input },
+    ]
+  }, [mode, on, off, res, sim.zones.rooms, src?.type])
+
+  const scrub = (i: number) => {
+    setPlaying(false)
+    setTimeIndex(i)
+  }
+  const tempFmt = (v: number) => `${v.toFixed(1)} °C`
+
+  return (
+    <>
+      <div className="dock__charthead">
+        <Segmented
+          size="sm"
+          value={mode}
+          onChange={setMode}
+          options={[
+            { value: 'compare', label: 'On vs off' },
+            { value: 'rooms', label: `Rooms · ${scenario === 'on' ? 'on' : 'off'}` },
+            { value: 'power', label: 'Power' },
+          ]}
+        />
+        <Legend series={series} />
+      </div>
+      <LineChart
+        key={mode}
+        times={on.times}
+        series={series}
+        playhead={t}
+        onScrub={scrub}
+        format={mode === 'power' ? fmtW : tempFmt}
+        axisFormat={mode === 'power' ? (v) => (v >= 1000 ? `${(v / 1000).toFixed(v % 1000 ? 1 : 0)}k` : `${v}`) : (v) => `${v}°`}
+        refLines={mode === 'power' ? [] : [{ value: setpoint, label: `Setpoint ${setpoint}°` }]}
+        yMinSpan={mode === 'power' ? 1000 : 6}
+        zeroBased={mode === 'power'}
+      />
+    </>
+  )
+}
+
+/** Keeps the playhead inside the run when its length changes. */
+export function useClampTime() {
+  const sim = useSimulation()
+  const prev = useRef(sim.sampleCount)
+  useEffect(() => {
+    if (prev.current !== sim.sampleCount) {
+      const s = useStore.getState()
+      if (s.timeIndex > sim.sampleCount - 1) s.setTimeIndex(Math.max(0, sim.sampleCount - 1))
+      prev.current = sim.sampleCount
+    }
+  }, [sim.sampleCount])
+}

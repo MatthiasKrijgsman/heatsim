@@ -1,0 +1,143 @@
+import { useMemo } from 'react'
+import * as THREE from 'three'
+import { Canvas, useThree } from '@react-three/fiber'
+import { Grid, OrbitControls, OrthographicCamera, PerspectiveCamera } from '@react-three/drei'
+import { useStore } from '../store/useStore'
+import { Floors } from './Floors'
+import { HeatSources, Radiators, Walls } from './Objects'
+import { OverlayProjector } from './overlay'
+import { ToolLayer } from './ToolLayer'
+import { useDrag } from './drag'
+
+function useHouseFrame() {
+  const walls = useStore((s) => s.house.walls)
+  const view = useStore((s) => s.view)
+  // Only recompute framing when the view changes, not on every edit.
+  return useMemo(() => {
+    if (!walls.length) return { cx: 0, cz: 0, size: 12 }
+    let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity
+    for (const w of walls) {
+      minX = Math.min(minX, w.a.x, w.b.x)
+      maxX = Math.max(maxX, w.a.x, w.b.x)
+      minZ = Math.min(minZ, w.a.y, w.b.y)
+      maxZ = Math.max(maxZ, w.a.y, w.b.y)
+    }
+    return { cx: (minX + maxX) / 2, cz: (minZ + maxZ) / 2, size: Math.max(8, maxX - minX, maxZ - minZ) }
+  }, [view])
+}
+
+function Cameras() {
+  const view = useStore((s) => s.view)
+  const tool = useStore((s) => s.tool)
+  const hover = useStore((s) => s.hover)
+  const selection = useStore((s) => s.selection)
+  const dragging = useDrag((s) => !!s.drag)
+  const { cx, cz, size } = useHouseFrame()
+  const viewport = useThree((s) => s.size)
+  // Fit once per view switch; later resizes keep the user's zoom.
+  const planZoom = useMemo(
+    () => Math.max(8, Math.min(120, (Math.min(viewport.width, viewport.height) * 0.8) / (size + 1))),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [cx, cz, size],
+  )
+
+  // Hovering something draggable hands the left button to the drag instead of the camera.
+  const overDraggable =
+    tool === 'select' &&
+    !!hover &&
+    (hover.kind !== 'wall' || hover.id.startsWith('joint:') || (selection?.kind === 'wall' && selection.id === hover.id))
+  const enabled = !dragging && !overDraggable
+
+  const target = useMemo<[number, number, number]>(() => [cx, 0, cz], [cx, cz])
+  if (view === 'plan') {
+    return (
+      <>
+        <OrthographicCamera key="plan" makeDefault position={[cx, 60, cz + 0.001]} zoom={planZoom} near={0.1} far={500} />
+        <OrbitControls
+          key="plan-controls"
+          makeDefault
+          target={target}
+          enabled={enabled}
+          enableRotate={false}
+          enableDamping={false}
+          screenSpacePanning
+          mouseButtons={{ LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN }}
+          minZoom={8}
+          maxZoom={300}
+        />
+      </>
+    )
+  }
+  const d = size * 1.25 + 4
+  return (
+    <>
+      <PerspectiveCamera key="3d" makeDefault position={[cx + d * 0.55, d * 0.85, cz + d * 0.85]} fov={38} near={0.1} far={500} />
+      <OrbitControls
+        key="3d-controls"
+        makeDefault
+        target={target}
+        enabled={enabled}
+        enableDamping
+        dampingFactor={0.12}
+        maxPolarAngle={Math.PI / 2 - 0.04}
+        minDistance={2}
+        maxDistance={120}
+        mouseButtons={{ LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN }}
+      />
+    </>
+  )
+}
+
+export function Scene() {
+  const gridSize = useStore((s) => s.gridSize)
+  const tool = useStore((s) => s.tool)
+  const select = useStore((s) => s.select)
+  const view = useStore((s) => s.view)
+  return (
+    <Canvas
+      shadows
+      dpr={[1, 2]}
+      gl={{ antialias: true, alpha: true }}
+      className={`scene scene--${tool}`}
+      onPointerMissed={(e) => {
+        if (e.button === 0 && useStore.getState().tool === 'select') select(null)
+      }}
+    >
+      <Cameras />
+      <hemisphereLight args={['#ffffff', '#dfe3ea', 1.4]} />
+      <directionalLight
+        position={[12, 22, 9]}
+        intensity={1.6}
+        castShadow
+        shadow-mapSize={[2048, 2048]}
+        shadow-camera-left={-25}
+        shadow-camera-right={25}
+        shadow-camera-top={25}
+        shadow-camera-bottom={-25}
+        shadow-bias={-0.0005}
+      />
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.002, 0]} receiveShadow visible={view === '3d'}>
+        <planeGeometry args={[400, 400]} />
+        <shadowMaterial opacity={0.07} />
+      </mesh>
+      <Grid
+        infiniteGrid
+        cellSize={gridSize}
+        sectionSize={1}
+        cellThickness={0.6}
+        sectionThickness={1}
+        cellColor="#dfe2e7"
+        sectionColor="#c5cad2"
+        fadeDistance={70}
+        fadeStrength={1.5}
+        position={[0, -0.001, 0]}
+      />
+      <Floors />
+      <Walls />
+      <Radiators />
+      <HeatSources />
+      <OverlayProjector />
+      <ToolLayer />
+    </Canvas>
+  )
+}

@@ -1,0 +1,71 @@
+import { useEffect } from 'react'
+import { Scene } from './editor/Scene'
+import { SceneOverlay } from './editor/SceneOverlay'
+import { TOOLS, Toolbar, TopBar } from './ui/Chrome'
+import { RightPanel } from './ui/RightPanel'
+import { ResultsDock, useClampTime } from './ui/ResultsDock'
+import { Hud } from './ui/Hud'
+import { useStore } from './store/useStore'
+
+function useShortcuts() {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement
+      if (target.closest('input, textarea, select, [contenteditable]')) return
+      const s = useStore.getState()
+      const mod = e.metaKey || e.ctrlKey
+      if (mod && e.key.toLowerCase() === 'z') {
+        e.preventDefault()
+        if (e.shiftKey) s.redo()
+        else s.undo()
+        return
+      }
+      if (mod && e.key.toLowerCase() === 'y') {
+        e.preventDefault()
+        s.redo()
+        return
+      }
+      if (mod) return
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault()
+        s.deleteSelection()
+        return
+      }
+      if (e.key === ' ') {
+        e.preventDefault()
+        s.setPlaying(!s.playing)
+        return
+      }
+      if (e.key.toLowerCase() === 'p') {
+        s.setView(s.view === '3d' ? 'plan' : '3d')
+        return
+      }
+      const tool = TOOLS.find((t) => t.key.toLowerCase() === e.key.toLowerCase())
+      if (tool) s.setTool(tool.id)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+}
+
+export default function App() {
+  useShortcuts()
+  useClampTime()
+  return (
+    <div className="app">
+      <TopBar />
+      <div className="workspace">
+        <Toolbar />
+        <main className="stage">
+          <div className="viewport">
+            <Scene />
+            <SceneOverlay />
+            <Hud />
+          </div>
+          <ResultsDock />
+        </main>
+        <RightPanel />
+      </div>
+    </div>
+  )
+}
