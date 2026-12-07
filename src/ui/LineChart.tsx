@@ -16,11 +16,18 @@ interface Props {
   series: Series[]
   format: (v: number) => string
   axisFormat?: (v: number) => string
-  playhead: number
-  onScrub: (index: number) => void
+  /** sample index of the playhead; null hides it */
+  playhead: number | null
+  onScrub?: (index: number) => void
   refLines?: { value: number; label: string }[]
   yMinSpan?: number
   zeroBased?: boolean
+  /** custom x-axis ticks (in `times` units); default: hour/day ticks */
+  xTicks?: { value: number; label: string }[]
+  /** tooltip heading for an x value; default: "Day n, hh:mm" */
+  tipLabel?: (t: number) => string
+  /** shade the area under the first series */
+  area?: boolean
 }
 
 const M = { top: 10, right: 14, bottom: 22, left: 40 }
@@ -33,7 +40,20 @@ function niceStep(span: number, target: number) {
 }
 
 /** Responsive SVG line chart with crosshair tooltip and click/drag scrubbing of a shared playhead. */
-export function LineChart({ times, series, format, axisFormat = format, playhead, onScrub, refLines = [], yMinSpan = 4, zeroBased }: Props) {
+export function LineChart({
+  times,
+  series,
+  format,
+  axisFormat = format,
+  playhead,
+  onScrub,
+  refLines = [],
+  yMinSpan = 4,
+  zeroBased,
+  xTicks: customTicks,
+  tipLabel = formatClock,
+  area,
+}: Props) {
   const ref = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState({ w: 600, h: 180 })
   const [hover, setHover] = useState<number | null>(null)
@@ -61,7 +81,10 @@ export function LineChart({ times, series, format, axisFormat = format, playhead
       if (v > hi) hi = v
     }
     for (const r of refLines) { lo = Math.min(lo, r.value); hi = Math.max(hi, r.value) }
-    if (!Number.isFinite(lo)) { lo = 0; hi = 1 }
+    if (!Number.isFinite(lo)) {
+      lo = 0
+      hi = 1
+    }
     if (zeroBased) lo = Math.min(0, lo)
     if (hi - lo < yMinSpan) {
       if (zeroBased) hi = lo + yMinSpan
@@ -121,11 +144,11 @@ export function LineChart({ times, series, format, axisFormat = format, playhead
         if (!n) return
         const i = indexAt(e.clientX)
         setHover(i)
-        if (dragging.current) onScrub(i)
+        if (dragging.current) onScrub?.(i)
       }}
       onPointerLeave={() => setHover(null)}
       onPointerDown={(e) => {
-        if (!n) return
+        if (!n || !onScrub) return
         dragging.current = true
         ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
         onScrub(indexAt(e.clientX))
@@ -141,14 +164,31 @@ export function LineChart({ times, series, format, axisFormat = format, playhead
             </text>
           </g>
         ))}
-        {xTicks.map((t) => (
-          <text key={t} x={x(t)} y={M.top + ih + 15} className="chart__tick" textAnchor="middle">
-            {t % 24 === 0 ? `Day ${t / 24 + 1}` : `${String(t % 24).padStart(2, '0')}:00`}
-          </text>
-        ))}
-        {xTicks.filter((t) => t % 24 === 0 && t > t0).map((t) => (
-          <line key={`d${t}`} x1={x(t)} x2={x(t)} y1={M.top} y2={M.top + ih} className="chart__day" />
-        ))}
+        {customTicks
+          ? customTicks.map((t) => (
+              <g key={t.value}>
+                <line x1={x(t.value)} x2={x(t.value)} y1={M.top} y2={M.top + ih} className="chart__day" />
+                <text x={x(t.value)} y={M.top + ih + 15} className="chart__tick" textAnchor="start" dx={3}>
+                  {t.label}
+                </text>
+              </g>
+            ))
+          : xTicks.map((t) => (
+              <text key={t} x={x(t)} y={M.top + ih + 15} className="chart__tick" textAnchor="middle">
+                {t % 24 === 0 ? `Day ${t / 24 + 1}` : `${String(t % 24).padStart(2, '0')}:00`}
+              </text>
+            ))}
+        {!customTicks &&
+          xTicks
+            .filter((t) => t % 24 === 0 && t > t0)
+            .map((t) => <line key={`d${t}`} x1={x(t)} x2={x(t)} y1={M.top} y2={M.top + ih} className="chart__day" />)}
+        {area && series[0] && n > 1 && (
+          <path
+            d={`${paths[0]}L${x(times[n - 1]).toFixed(1)},${y(Math.max(y0, 0)).toFixed(1)}L${x(times[0]).toFixed(1)},${y(Math.max(y0, 0)).toFixed(1)}Z`}
+            fill={series[0].color}
+            opacity={0.12}
+          />
+        )}
         {refLines.map((r) => (
           <g key={r.label}>
             <line x1={M.left} x2={M.left + iw} y1={y(r.value)} y2={y(r.value)} className="chart__ref" />
@@ -170,7 +210,7 @@ export function LineChart({ times, series, format, axisFormat = format, playhead
             opacity={s.muted ? 0.55 : 1}
           />
         ))}
-        {n > 0 && (
+        {n > 0 && playhead !== null && (
           <g className="chart__playhead">
             <line x1={x(times[playhead])} x2={x(times[playhead])} y1={M.top} y2={M.top + ih} />
             <path d={`M${x(times[playhead]) - 5},${M.top - 1}h10l-5,6z`} />
@@ -187,7 +227,7 @@ export function LineChart({ times, series, format, axisFormat = format, playhead
       </svg>
       {hi !== null && (
         <div className="chart__tip" style={{ left: tipOnLeft ? tipLeft - 12 : tipLeft + 12, transform: tipOnLeft ? 'translateX(-100%)' : undefined }}>
-          <div className="chart__tiptime">{formatClock(times[hi])}</div>
+          <div className="chart__tiptime">{tipLabel(times[hi])}</div>
           {[...series]
             .sort((a, b) => b.values[hi] - a.values[hi])
             .map((s) => (

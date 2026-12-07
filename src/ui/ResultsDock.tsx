@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronDown, ChevronUp, Flame, Pause, Play, Snowflake } from 'lucide-react'
+import { CalendarDays, ChevronDown, ChevronUp, Flame, Pause, Play, Snowflake } from 'lucide-react'
+import { AnnualBar, AnnualBody } from './AnnualPanel'
 import { useStore } from '../store/useStore'
 import { useSimulation, useTimeIndex } from '../store/useSimulation'
 import { Legend, LineChart, type Series } from './LineChart'
@@ -49,10 +50,50 @@ export function ResultsDock() {
   const res = scenario === 'on' ? sim.on : sim.off
   const src = house.heatSources[0]
   const setpoint = house.simulation.setpoint
+  const period = useStore((s) => s.resultsPeriod)
+  const setPeriod = useStore((s) => s.setResultsPeriod)
+
+  const periodToggle = (
+    <Segmented
+      value={period}
+      onChange={(p) => {
+        setPlaying(false)
+        setPeriod(p)
+      }}
+      options={[
+        { value: 'scenario', label: `${house.simulation.durationHours} h`, title: 'Short run with the design day from the Climate tab' },
+        { value: 'annual', label: <><CalendarDays size={13} /> Year</>, title: 'Full year with typical weather for the chosen climate' },
+      ]}
+    />
+  )
+  const collapse = (
+    <button className="icon-btn icon-btn--ghost" onClick={() => setOpen(!open)} aria-label={open ? 'Collapse results' : 'Expand results'} data-tip={open ? 'Hide results' : 'Show results'}>
+      {open ? <ChevronDown size={16} /> : <ChevronUp size={16} />}
+    </button>
+  )
+
+  if (period === 'annual') {
+    return (
+      <section className={`dock ${open ? '' : 'dock--closed'}`}>
+        <div className="dock__bar">
+          {periodToggle}
+          <AnnualBar />
+          {collapse}
+        </div>
+        {open && (
+          <div className="dock__body">
+            <AnnualBody />
+          </div>
+        )}
+      </section>
+    )
+  }
 
   return (
     <section className={`dock ${open ? '' : 'dock--closed'}`}>
       <div className="dock__bar">
+        {periodToggle}
+        <div className="dock__sep" />
         <Segmented
           value={scenario}
           onChange={setScenario}
@@ -82,9 +123,7 @@ export function ResultsDock() {
           <span className="dock__time">{res ? fmtTime(res.times[t]) : '—'}</span>
           <span className="dock__outside">{res ? `${res.outside[t].toFixed(1)} °C outside` : ''}</span>
         </div>
-        <button className="icon-btn icon-btn--ghost" onClick={() => setOpen(!open)} aria-label={open ? 'Collapse results' : 'Expand results'} data-tip={open ? 'Hide results' : 'Show results'}>
-          {open ? <ChevronDown size={16} /> : <ChevronUp size={16} />}
-        </button>
+        {collapse}
       </div>
       {open && (
         <div className="dock__body">

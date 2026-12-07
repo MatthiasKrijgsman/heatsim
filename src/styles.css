@@ -504,3 +504,24 @@ kbd {
 
 .badge { display: inline-block; margin-left: 6px; padding: 0 5px; border-radius: 4px; background: #fdeee6; color: #b4501f; font-size: 9.5px; font-weight: 650; letter-spacing: 0.03em; vertical-align: 1px; }
 .room-label .badge { margin-left: 0; }
+
+.floor-row-hud { display: flex; align-items: center; gap: 2px; }
+.floor-row-hud .floor-btn { flex: 1; min-width: 0; }
+.roof-toggle { position: relative; display: grid; place-items: center; width: 26px; height: 26px; flex: none; border: 0; border-radius: 5px; background: transparent; color: var(--text-2); }
+.roof-toggle:hover { background: var(--surface-3); color: var(--text); }
+.roof-toggle.is-on { color: var(--accent); }
+.roof-toggle.is-off { color: var(--text-3); }
+.roof-toggle.is-off::before { content: ''; position: absolute; width: 16px; height: 1.5px; background: currentColor; transform: rotate(-45deg); }
+.roof-toggle[data-tip]:hover::after { top: 50%; left: calc(100% + 8px); transform: translateY(-50%); }
+
+/* ---------- annual ---------- */
+.dock__sep { width: 1px; height: 20px; background: var(--border); flex: none; }
+.dock__spacer { flex: 1; }
+.annual-climate { display: flex; align-items: center; gap: 8px; color: var(--text-2); }
+.annual-climate select { height: 28px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); padding: 0 6px; cursor: pointer; }
+.annual-climate__offset { font-size: 11.5px; color: var(--text-3); }
+.annual-status { display: flex; align-items: center; gap: 6px; color: var(--text-3); font-size: 11.5px; white-space: nowrap; }
+.spin { animation: spin 0.9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.chart__band { fill: var(--surface-3); opacity: 0.6; }
+.chart__tipswatch { width: 9px; height: 9px; border-radius: 2px; flex: none; }

@@ -3,7 +3,7 @@ import * as THREE from 'three'
 import { Edges } from '@react-three/drei'
 import { useStore } from '../store/useStore'
 import { roofShape, type RoofShape } from '../model/roof'
-import { useLevelViews } from './display'
+import { useLevelViews, useRoofVisible } from './display'
 
 type P3 = [number, number, number]
 
@@ -78,13 +78,10 @@ function buildRoof(r: RoofShape): { roof: THREE.BufferGeometry; ends: THREE.Buff
 /** The roof over the top floor, shown in 3D when the whole house is visible with full walls. */
 export function Roof() {
   const house = useStore((s) => s.house)
-  const cutaway = useStore((s) => s.cutaway)
-  const view = useStore((s) => s.view)
-  const views = useLevelViews()
-  const topVisible = views.some((v) => v.active && v.index === house.levels.length - 1)
+  const visible = useRoofVisible()
   const shape = useMemo(() => roofShape(house), [house])
   const geos = useMemo(() => (shape ? buildRoof(shape) : null), [shape])
-  if (!shape || !geos || view !== '3d' || cutaway || !topVisible) return null
+  if (!shape || !geos || !visible) return null
   return (
     <group>
       <mesh geometry={geos.roof} castShadow receiveShadow>

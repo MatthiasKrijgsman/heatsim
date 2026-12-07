@@ -209,6 +209,13 @@ export interface SimulationSettings {
   /** temperature assumed in unheated adjacent spaces (stairwell, garage, loft), °C */
   unheatedTemp: number
   schedule: HeatingSchedule
+  /** climate normals used for the annual simulation */
+  climateProfile: string
+  /** shift applied to the profile's temperatures, K (e.g. +1 for a warmer future year) */
+  climateOffset: number
+  /** kg CO₂ per kWh */
+  electricityCo2: number
+  gasCo2: number
 }
 
 export interface HeatingSchedule {

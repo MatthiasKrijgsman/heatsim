@@ -5,7 +5,6 @@ import {
   fanPower,
   floorSurfaceTemp,
   flowTemperature,
-  outsideTemperature,
   radiatorOutput,
   sourceCapacity,
   sourceInput,
@@ -14,9 +13,10 @@ import {
   ufhWaterTemp,
   type UfhCoefficients,
 } from './physics'
-import { GLASS_FRACTION, planAzimuth, shadedIrradiance, sunAt, type WindowShade } from './solar'
+import { GLASS_FRACTION, planAzimuth, shadedIrradiance, type WindowShade } from './solar'
 import { eavesAlongWall, roofShape } from '../model/roof'
 import type { Boundary } from '../model/types'
+import { scenarioClimate, type Climate } from './climate'
 import type { Room, ZoneModel } from './zones'
 
 /**
@@ -127,7 +127,7 @@ const SAMPLE_SECONDS = 600
 /** per-room/per-window solar averages from the latest run (identical in both scenarios) */
 let lastSolar: { byRoom: number[]; byWindow: Record<string, number> } = { byRoom: [], byWindow: {} }
 
-interface Network {
+export interface Network {
   rooms: Room[]
   C: Float64Array // J/K
   Hout: Float64Array // W/K to outside air
@@ -154,7 +154,7 @@ const emptyParts = (): Parts => {
   return { walls: z(), windows: z(), doors: z(), roof: z(), floor: z() }
 }
 
-function buildNetwork(house: House, rooms: Room[]): Network {
+export function buildNetwork(house: House, rooms: Room[]): Network {
   const b = house.building
   const n = rooms.length
   const C = new Float64Array(n)
@@ -227,16 +227,56 @@ function buildNetwork(house: House, rooms: Room[]): Network {
   return { rooms, C, Hout, Hground, Hneighbour, Hunheated, parts, gains, links, windows, ufh, fan }
 }
 
-function runScenario(house: House, net: Network, heating: boolean, losses: RoomLoss[]): ScenarioResult {
+/** State of the network at one integration step, handed to recorders. */
+export interface StepView {
+  /** hours since the start of the recorded period (negative during spin-up) */
+  hour: number
+  dt: number
+  tOut: number
+  comfort: boolean
+  /** setback applied to every room's setpoint right now, K */
+  drop: number
+  T: Float64Array
+  Ts: Float64Array
+  delivered: number
+  input: number
+  flow: number
+  solar: number
+  /** per-window solar gain this step, W */
+  winQ: Float64Array
+  radOut: Float64Array
+  ufhOut: Float64Array
+}
+
+export interface Recorder {
+  /** called at every sample time, before the step's update */
+  sample?(v: StepView): void
+  /** called after every step's update */
+  step(v: StepView): void
+}
+
+export interface IntegrateOptions {
+  climate: Climate
+  /** first hour simulated (negative = spin-up that recorders can ignore) */
+  startHour: number
+  /** last hour simulated */
+  endHour: number
+  sampleSeconds: number
+  /** cap on the integration step, s */
+  maxDt: number
+}
+
+/** Shared time-stepping loop for every run (48 h scenarios and the annual simulation). */
+export function integrate(house: House, net: Network, heating: boolean, losses: RoomLoss[], opts: IntegrateOptions, rec: Recorder) {
   const s = house.simulation
   const src = house.heatSources[0]
-  const radiators = house.radiators
   const n = net.rooms.length
   const radRoom = new Map<string, number>()
   net.rooms.forEach((r, i) => r.radiatorIds.forEach((id) => radRoom.set(id, i)))
-  const activeRads = radiators.filter((r) => radRoom.has(r.id))
+  const activeRads = house.radiators.filter((r) => radRoom.has(r.id))
+  const radIdx = activeRads.map((r) => radRoom.get(r.id)!)
 
-  // Stable step: well below the fastest room time constant.
+  // Stable step: well below the fastest time constant.
   let minTau = Infinity
   for (let i = 0; i < n; i++) {
     let h = net.Hout[i] + net.Hground[i] + net.Hneighbour[i] + net.Hunheated[i]
@@ -245,7 +285,136 @@ function runScenario(house: House, net: Network, heating: boolean, losses: RoomL
     minTau = Math.min(minTau, net.C[i] / Math.max(h, 1e-6))
   }
   for (const u of net.ufh) minTau = Math.min(minTau, u.c.capacity / (u.c.kWater + u.c.kRoom))
-  const dt = Math.max(5, Math.min(60, minTau * 0.2))
+  const dt = Math.max(5, Math.min(opts.maxDt, minTau * 0.2))
+
+  // Screed starts where it would sit while carrying its share of the room's steady heat loss.
+  const Ts = new Float64Array(net.ufh.length)
+  net.ufh.forEach((u, k) => {
+    const l = losses[u.room]
+    const share = l.ufhCapacity + l.radiatorCapacity > 0 ? l.ufhCapacity / (l.ufhCapacity + l.radiatorCapacity) : 0
+    Ts[k] = net.rooms[u.room].setpoint + Math.min(l.total * share, l.ufhCapacity) / u.c.kRoom
+  })
+  const T = new Float64Array(n)
+  net.rooms.forEach((r, i) => (T[i] = r.setpoint))
+  const Q = new Float64Array(n)
+  const spNow = new Float64Array(n)
+  const radOut = new Float64Array(activeRads.length)
+  const ufhOut = new Float64Array(net.ufh.length)
+  const winQ = new Float64Array(net.windows.length)
+  const sched = s.schedule
+  const { climate } = opts
+  const view: StepView = { hour: 0, dt, tOut: 0, comfort: true, drop: 0, T, Ts, delivered: 0, input: 0, flow: 0, solar: 0, winQ, radOut, ufhOut }
+
+  const t0 = opts.startHour * 3600
+  const t1 = opts.endHour * 3600
+  let nextSampleAt = 0
+  for (let t = t0; t <= t1 + 1e-9; t += dt) {
+    const hour = t / 3600
+    const tOut = climate.outside(hour)
+    const tGround = climate.ground(hour)
+    Q.fill(0)
+
+    // Sun through the glazing.
+    let solar = 0
+    const sun = climate.sun(hour)
+    if (sun.ghi > 0) {
+      for (let k = 0; k < net.windows.length; k++) {
+        const w = net.windows[k]
+        const q = w.aperture * shadedIrradiance(sun, w.facing, w.shade, s.horizonAngle)
+        Q[w.room] += q
+        winQ[k] = q
+        solar += q
+      }
+    } else winQ.fill(0)
+
+    // Thermostat schedule: setpoints drop by the setback outside comfort hours.
+    const comfort = !sched.enabled || sched.comfortHours[((Math.floor(hour) % 24) + 24) % 24] !== false
+    const drop = comfort ? 0 : sched.setback
+    for (let i = 0; i < n; i++) spNow[i] = net.rooms[i].setpoint - drop
+
+    // Heating: TRVs on radiators and room thermostats on underfloor loops.
+    let delivered = 0
+    let flow = 0
+    let input = 0
+    if (heating && src && (activeRads.length || net.ufh.length)) {
+      flow = flowTemperature(src, tOut, s.setpoint)
+      let demand = 0
+      for (let k = 0; k < activeRads.length; k++) {
+        const i = radIdx[k]
+        const valve = Math.max(0, Math.min(1, spNow[i] + 0.5 - T[i]))
+        radOut[k] = valve > 0 ? radiatorOutput(activeRads[k], flow, src.systemDeltaT, T[i]) * valve : 0
+        demand += radOut[k]
+      }
+      const tw = ufhWaterTemp(src, flow)
+      for (let k = 0; k < net.ufh.length; k++) {
+        const u = net.ufh[k]
+        const valve = Math.max(0, Math.min(1, spNow[u.room] + 0.5 - T[u.room]))
+        ufhOut[k] = Math.max(0, u.c.kWater * (tw - Ts[k])) * valve
+        demand += ufhOut[k]
+      }
+      const cap = sourceCapacity(src, tOut)
+      const f = demand > cap ? cap / demand : 1
+      for (let k = 0; k < activeRads.length; k++) {
+        radOut[k] *= f
+        Q[radIdx[k]] += radOut[k]
+        delivered += radOut[k]
+      }
+      for (let k = 0; k < ufhOut.length; k++) {
+        ufhOut[k] *= f
+        delivered += ufhOut[k]
+      }
+      input = sourceInput(src, delivered, flow, tOut).input
+    } else {
+      radOut.fill(0)
+      ufhOut.fill(0)
+    }
+
+    view.hour = hour
+    view.tOut = tOut
+    view.comfort = comfort
+    view.drop = drop
+    view.delivered = delivered
+    view.input = input
+    view.flow = flow
+    view.solar = solar
+    if (t >= nextSampleAt - 1e-9 && t >= 0) {
+      rec.sample?.(view)
+      nextSampleAt += opts.sampleSeconds
+    }
+
+    // Heat balance per room.
+    for (let i = 0; i < n; i++) {
+      Q[i] +=
+        net.gains[i] -
+        net.Hout[i] * (T[i] - tOut) -
+        net.Hground[i] * (T[i] - tGround) -
+        net.Hneighbour[i] * (T[i] - s.neighbourTemp) -
+        net.Hunheated[i] * (T[i] - s.unheatedTemp)
+    }
+    for (const l of net.links) {
+      const q = l.ua * (T[l.a] - T[l.b])
+      Q[l.a] -= q
+      Q[l.b] += q
+    }
+    // Screed: gains from the water, gives heat to the room.
+    for (let k = 0; k < net.ufh.length; k++) {
+      const u = net.ufh[k]
+      const toRoom = u.c.kRoom * (Ts[k] - T[u.room])
+      Q[u.room] += toRoom
+      Ts[k] += ((ufhOut[k] - toRoom) * dt) / u.c.capacity
+    }
+    for (let i = 0; i < n; i++) T[i] += (Q[i] * dt) / net.C[i]
+    rec.step(view)
+  }
+}
+
+function runScenario(house: House, net: Network, heating: boolean, losses: RoomLoss[]): ScenarioResult {
+  const s = house.simulation
+  const src = house.heatSources[0]
+  const n = net.rooms.length
+  const radRoom = new Map<string, number>()
+  net.rooms.forEach((r, i) => r.radiatorIds.forEach((id) => radRoom.set(id, i)))
+  const activeRads = house.radiators.filter((r) => radRoom.has(r.id))
 
   const totalSeconds = s.durationHours * 3600
   const samples = Math.floor(totalSeconds / SAMPLE_SECONDS) + 1
@@ -264,175 +433,88 @@ function runScenario(house: House, net: Network, heating: boolean, losses: RoomL
     ufhS[u.room] = new Float32Array(samples)
     floorS[u.room] = new Float32Array(samples)
   }
-  // Screed starts where it would sit while carrying its share of the room's steady heat loss.
-  const Ts = new Float64Array(net.ufh.length)
-  net.ufh.forEach((u, k) => {
-    const l = losses[u.room]
-    const share = l.ufhCapacity + l.radiatorCapacity > 0 ? l.ufhCapacity / (l.ufhCapacity + l.radiatorCapacity) : 0
-    Ts[k] = net.rooms[u.room].setpoint + Math.min(l.total * share, l.ufhCapacity) / u.c.kRoom
-  })
-  const ufhOut = new Float64Array(net.ufh.length)
-  let maxFloorTemp = -Infinity
-  let maxFloorRoom = -1
-  const sched = s.schedule
-  const spNow = new Float64Array(n)
-  const solarRoom = new Float64Array(n) // J
-  const solarWin = new Float64Array(net.windows.length) // J
-  let solarEnergy = 0 // J
-  let maxTemp = -Infinity
-  let maxTempRoom = 0
   const radS: Record<string, Float32Array> = {}
   for (const r of activeRads) radS[r.id] = new Float32Array(samples)
-
-  const T = new Float64Array(n)
-  net.rooms.forEach((r, i) => (T[i] = r.setpoint))
   const totalArea = net.rooms.reduce((a, r) => a + r.area, 0) || 1
 
-  const Q = new Float64Array(n)
-  const radOut = new Float64Array(activeRads.length)
-  let energyDelivered = 0 // J
-  let energyInput = 0 // J
+  const solarRoom = new Float64Array(n) // J
+  const solarWin = new Float64Array(net.windows.length) // J
+  let solarEnergy = 0
+  let energyDelivered = 0
+  let energyInput = 0
   let minTemp = Infinity
+  let maxTemp = -Infinity
+  let maxTempRoom = 0
+  let maxFloorTemp = -Infinity
+  let maxFloorRoom = -1
   let hoursUnder = 0
   let maxDeficit = 0
   let hoursTo16: number | null = null
-
   let sample = 0
-  let nextSampleAt = 0
-  let lastHeat = 0, lastInput = 0, lastFlow = 0
 
-  for (let t = 0; t <= totalSeconds + 1e-9; t += dt) {
-    const hour = t / 3600
-    const tOut = outsideTemperature(s.outsideMean, s.outsideSwing, hour)
-    Q.fill(0)
-
-    // Sun through the glazing.
-    let solar = 0
-    const sun = sunAt(s, hour)
-    if (sun.ghi > 0) {
-      net.windows.forEach((w, k) => {
-        const q = w.aperture * shadedIrradiance(sun, w.facing, w.shade, s.horizonAngle)
-        Q[w.room] += q
-        solarRoom[w.room] += q * dt
-        solarWin[k] += q * dt
-        solar += q
-      })
-      solarEnergy += solar * dt
-    }
-
-    // Thermostat schedule: setpoints drop by the setback outside comfort hours.
-    const comfort = !sched.enabled || sched.comfortHours[Math.floor(hour % 24)] !== false
-    const drop = comfort ? 0 : sched.setback
-    for (let i = 0; i < n; i++) spNow[i] = net.rooms[i].setpoint - drop
-
-    // Heating: TRVs throttle each radiator proportionally around the room setpoint.
-    let delivered = 0
-    let flow = 0
-    if (heating && src && (activeRads.length || net.ufh.length)) {
-      flow = flowTemperature(src, tOut, s.setpoint)
-      let demand = 0
-      activeRads.forEach((r, k) => {
-        const i = radRoom.get(r.id)!
-        const sp = spNow[i]
-        const valve = Math.max(0, Math.min(1, (sp + 0.5 - T[i]) / 1.0))
-        radOut[k] = radiatorOutput(r, flow, src.systemDeltaT, T[i]) * valve
-        demand += radOut[k]
-      })
-      // Underfloor loops: a room thermostat opens the loop; water warms the screed.
-      const tw = ufhWaterTemp(src, flow)
-      net.ufh.forEach((u, k) => {
-        const valve = Math.max(0, Math.min(1, (spNow[u.room] + 0.5 - T[u.room]) / 1.0))
-        ufhOut[k] = Math.max(0, u.c.kWater * (tw - Ts[k])) * valve
-        demand += ufhOut[k]
-      })
-      const cap = sourceCapacity(src, tOut)
-      const f = demand > cap ? cap / demand : 1
-      activeRads.forEach((r, k) => {
-        radOut[k] *= f
-        Q[radRoom.get(r.id)!] += radOut[k]
-        delivered += radOut[k]
-      })
-      for (let k = 0; k < ufhOut.length; k++) {
-        ufhOut[k] *= f
-        delivered += ufhOut[k]
-      }
-      const { input } = sourceInput(src, delivered, flow, tOut)
-      energyDelivered += delivered * dt
-      energyInput += input * dt
-      lastInput = input
-    } else {
-      radOut.fill(0)
-      ufhOut.fill(0)
-      lastInput = 0
-    }
-    lastHeat = delivered
-    lastFlow = flow
-
-    if (t >= nextSampleAt - 1e-9 && sample < samples) {
-      times[sample] = hour
-      outside[sample] = tOut
-      let avg = 0
-      let deficit = 0
-      for (let i = 0; i < n; i++) {
-        roomSeries[i][sample] = T[i]
-        avg += T[i] * net.rooms[i].area
-        // Comfort is judged against the full setpoint, and only during comfort hours.
-        if (comfort) deficit = Math.max(deficit, net.rooms[i].setpoint - T[i])
-      }
-      maxDeficit = Math.max(maxDeficit, deficit)
-      average[sample] = avg / totalArea
-      heatS[sample] = lastHeat
-      inputS[sample] = lastInput
-      flowS[sample] = lastFlow
-      solarS[sample] = solar
-      setpointS[sample] = s.setpoint - drop
-      net.ufh.forEach((u, k) => {
-        ufhS[u.room][sample] = ufhOut[k]
-        floorS[u.room][sample] = floorSurfaceTemp(u.c, Ts[k], T[u.room])
-      })
-      activeRads.forEach((r, k) => (radS[r.id][sample] = radOut[k]))
-      if (sample > 0) {
-        if (deficit > 1) hoursUnder += SAMPLE_SECONDS / 3600
-        if (hoursTo16 === null && average[sample] < 16) hoursTo16 = hour
-      }
-      sample++
-      nextSampleAt += SAMPLE_SECONDS
-    }
-
-    // Heat balance per room.
-    for (let i = 0; i < n; i++) {
-      Q[i] +=
-        net.gains[i] -
-        net.Hout[i] * (T[i] - tOut) -
-        net.Hground[i] * (T[i] - s.groundTemp) -
-        net.Hneighbour[i] * (T[i] - s.neighbourTemp) -
-        net.Hunheated[i] * (T[i] - s.unheatedTemp)
-    }
-    for (const l of net.links) {
-      const q = l.ua * (T[l.a] - T[l.b])
-      Q[l.a] -= q
-      Q[l.b] += q
-    }
-    // Screed: gains from the water, gives heat to the room.
-    net.ufh.forEach((u, k) => {
-      const toRoom = u.c.kRoom * (Ts[k] - T[u.room])
-      Q[u.room] += toRoom
-      Ts[k] += ((ufhOut[k] - toRoom) * dt) / u.c.capacity
-      const surface = floorSurfaceTemp(u.c, Ts[k], T[u.room])
-      if (surface > maxFloorTemp) {
-        maxFloorTemp = surface
-        maxFloorRoom = u.room
-      }
-    })
-    for (let i = 0; i < n; i++) {
-      T[i] += (Q[i] * dt) / net.C[i]
-      if (T[i] < minTemp) minTemp = T[i]
-      if (T[i] > maxTemp) {
-        maxTemp = T[i]
-        maxTempRoom = i
-      }
-    }
-  }
+  integrate(
+    house,
+    net,
+    heating,
+    losses,
+    { climate: scenarioClimate(s), startHour: 0, endHour: s.durationHours, sampleSeconds: SAMPLE_SECONDS, maxDt: 60 },
+    {
+      sample(v) {
+        if (sample >= samples) return
+        times[sample] = v.hour
+        outside[sample] = v.tOut
+        let avg = 0
+        let deficit = 0
+        for (let i = 0; i < n; i++) {
+          roomSeries[i][sample] = v.T[i]
+          avg += v.T[i] * net.rooms[i].area
+          // Comfort is judged against the full setpoint, and only during comfort hours.
+          if (v.comfort) deficit = Math.max(deficit, net.rooms[i].setpoint - v.T[i])
+        }
+        maxDeficit = Math.max(maxDeficit, deficit)
+        average[sample] = avg / totalArea
+        heatS[sample] = v.delivered
+        inputS[sample] = v.input
+        flowS[sample] = v.flow
+        solarS[sample] = v.solar
+        setpointS[sample] = s.setpoint - v.drop
+        net.ufh.forEach((u, k) => {
+          ufhS[u.room][sample] = v.ufhOut[k]
+          floorS[u.room][sample] = floorSurfaceTemp(u.c, v.Ts[k], v.T[u.room])
+        })
+        activeRads.forEach((r, k) => (radS[r.id][sample] = v.radOut[k]))
+        if (sample > 0) {
+          if (deficit > 1) hoursUnder += SAMPLE_SECONDS / 3600
+          if (hoursTo16 === null && average[sample] < 16) hoursTo16 = v.hour
+        }
+        sample++
+      },
+      step(v) {
+        energyDelivered += v.delivered * v.dt
+        energyInput += v.input * v.dt
+        solarEnergy += v.solar * v.dt
+        for (let k = 0; k < net.windows.length; k++) {
+          const q = v.winQ[k] * v.dt
+          solarWin[k] += q
+          solarRoom[net.windows[k].room] += q
+        }
+        for (let i = 0; i < n; i++) {
+          if (v.T[i] < minTemp) minTemp = v.T[i]
+          if (v.T[i] > maxTemp) {
+            maxTemp = v.T[i]
+            maxTempRoom = i
+          }
+        }
+        net.ufh.forEach((u, k) => {
+          const surface = floorSurfaceTemp(u.c, v.Ts[k], v.T[u.room])
+          if (surface > maxFloorTemp) {
+            maxFloorTemp = surface
+            maxFloorRoom = u.room
+          }
+        })
+      },
+    },
+  )
 
   const kwh = (j: number) => j / 3.6e6
   const inKwh = kwh(energyInput)
@@ -475,7 +557,7 @@ function runScenario(house: House, net: Network, heating: boolean, losses: RoomL
   }
 }
 
-function steadyLosses(house: House, net: Network): { losses: RoomLoss[]; totals: RoomLoss; hlc: number } {
+export function steadyLosses(house: House, net: Network): { losses: RoomLoss[]; totals: RoomLoss; hlc: number } {
   const s = house.simulation
   const b = house.building
   const src = house.heatSources[0]

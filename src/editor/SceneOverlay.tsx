@@ -3,8 +3,7 @@ import { useSimulation, useTimeIndex } from '../store/useSimulation'
 import { tempCSS } from '../ui/colors'
 import { Anchor } from './overlay'
 import { useToolState } from './ToolLayer'
-import { useLevelViews } from './display'
-import { roofShape } from '../model/roof'
+import { useLevelViews, useRoofVisible } from './display'
 
 /** DOM labels drawn over the canvas: room names + temperatures, heat source tag, drawing measurements. */
 export function SceneOverlay() {
@@ -22,10 +21,7 @@ export function SceneOverlay() {
   const res = scenario === 'on' ? sim.on : sim.off
   const heating = scenario === 'on' && (sim.on?.heat[t] ?? 0) > 1
   // With the roof drawn (full walls, whole house) the room labels would float over it.
-  const house = useStore((s) => s.house)
-  const view = useStore((s) => s.view)
-  const cutaway = useStore((s) => s.cutaway)
-  const roofShown = view === '3d' && !cutaway && active?.index === house.levels.length - 1 && !!roofShape(house)
+  const roofShown = useRoofVisible()
 
   return (
     <div className="scene-overlay">

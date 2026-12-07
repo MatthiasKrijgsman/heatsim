@@ -37,10 +37,14 @@ export function startDayOfYear(month: number): number {
 
 /** Sun at `hour` hours after midnight of the run's first day (local solar time). */
 export function sunAt(s: Pick<SimulationSettings, 'latitude' | 'month' | 'cloudCover'>, hour: number): SunState {
-  const doy = startDayOfYear(s.month) + hour / 24
-  const decl = 23.44 * DEG * Math.sin((2 * Math.PI * (284 + doy)) / 365)
-  const lat = s.latitude * DEG
-  const H = 15 * DEG * ((hour % 24) - 12)
+  return sunPosition(s.latitude, startDayOfYear(s.month) + Math.floor(hour / 24), ((hour % 24) + 24) % 24, s.cloudCover)
+}
+
+/** Sun on day-of-year `doy` at local solar time `hourOfDay`, with a cloud cover fraction. */
+export function sunPosition(latitude: number, doy: number, hourOfDay: number, cloudCover: number): SunState {
+  const decl = 23.44 * DEG * Math.sin((2 * Math.PI * (284 + doy + hourOfDay / 24)) / 365)
+  const lat = latitude * DEG
+  const H = 15 * DEG * (hourOfDay - 12)
   const sinAlt = Math.sin(lat) * Math.sin(decl) + Math.cos(lat) * Math.cos(decl) * Math.cos(H)
   const altitude = Math.asin(Math.max(-1, Math.min(1, sinAlt)))
   const azimuth =
@@ -54,7 +58,7 @@ export function sunAt(s: Pick<SimulationSettings, 'latitude' | 'month' | 'cloudC
   const dhiClear = 0.12 * dniClear
   const ghiClear = dniClear * sinAlt + dhiClear
 
-  const c = Math.max(0, Math.min(1, s.cloudCover))
+  const c = Math.max(0, Math.min(1, cloudCover))
   const ghi = ghiClear * (1 - 0.75 * Math.pow(c, 3.4))
   // Clouds turn direct light into diffuse: fully diffuse when overcast.
   const kdClear = dhiClear / ghiClear

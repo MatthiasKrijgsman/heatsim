@@ -40,8 +40,12 @@ interface State {
   snap: boolean
   /** visual only: cut walls down in 3D so floors stay visible */
   cutaway: boolean
+  /** visual only: draw the roof in the full-walls 3D view */
+  showRoof: boolean
 
   scenario: Scenario
+  /** results dock: the short design-day run or the full year */
+  resultsPeriod: 'scenario' | 'annual'
   timeIndex: number
   playing: boolean
   dockOpen: boolean
@@ -64,7 +68,9 @@ interface Actions {
   setGridSize: (g: number) => void
   setSnap: (s: boolean) => void
   setCutaway: (c: boolean) => void
+  setShowRoof: (v: boolean) => void
   setScenario: (s: Scenario) => void
+  setResultsPeriod: (p: 'scenario' | 'annual') => void
   setTimeIndex: (i: number) => void
   setPlaying: (p: boolean) => void
   setDockOpen: (o: boolean) => void
@@ -198,8 +204,10 @@ export const useStore = create<State & Actions>()((set, get) => ({
   gridSize: 0.25,
   snap: true,
   cutaway: true,
+  showRoof: true,
 
   scenario: 'on',
+  resultsPeriod: 'scenario',
   timeIndex: 0,
   playing: false,
   dockOpen: true,
@@ -240,7 +248,9 @@ export const useStore = create<State & Actions>()((set, get) => ({
   setGridSize: (gridSize) => set({ gridSize }),
   setSnap: (snap) => set({ snap }),
   setCutaway: (cutaway) => set({ cutaway }),
+  setShowRoof: (showRoof) => set({ showRoof }),
   setScenario: (scenario) => set({ scenario }),
+  setResultsPeriod: (resultsPeriod) => set({ resultsPeriod }),
   setTimeIndex: (timeIndex) => set({ timeIndex }),
   setPlaying: (playing) => set({ playing }),
   setDockOpen: (dockOpen) => set({ dockOpen }),

@@ -5,6 +5,7 @@ import { useSimulation, useTimeIndex } from '../store/useSimulation'
 import { DEFAULT_UFH, DOOR_PRESETS, FLOOR_COVERINGS, THERMAL_MASS_PRESETS, VENTILATION_PRESETS, WALL_PRESETS, WINDOW_PRESETS } from '../model/defaults'
 import { add, clampOpeningOffset, scale, sub, wallLength } from '../model/geometry'
 import { compassLabel, planAzimuth } from '../sim/solar'
+import { CLIMATE_PROFILES, typicalMonth } from '../sim/climate'
 import { eavesAlongWall, roofShape } from '../model/roof'
 import type { HeatSource, Opening, Radiator, UnderfloorSettings, VentilationType, Wall } from '../model/types'
 import type { Room } from '../sim/zones'
@@ -626,6 +627,7 @@ function ClimateTab() {
         <NumberField label="Ground temperature" value={s.groundTemp} step={0.5} min={-5} max={20} unit="°C" onChange={(v) => update({ groundTemp: v })} />
       </Section>
       <SiteSection />
+      <ClimateDataSection />
       <Section title="Indoor">
         <NumberField
           label="Thermostat setpoint"
@@ -667,6 +669,16 @@ function ClimateTab() {
       <Section title="Energy prices">
         <NumberField label="Electricity" value={s.electricityPrice} step={0.01} min={0} max={2} unit="€/kWh" onChange={(v) => update({ electricityPrice: v })} />
         <NumberField label="Gas" value={s.gasPrice} step={0.01} min={0} max={2} unit="€/kWh" onChange={(v) => update({ gasPrice: v })} />
+        <NumberField
+          label="Electricity CO₂"
+          value={s.electricityCo2}
+          step={0.01}
+          min={0}
+          max={1.5}
+          unit="kg/kWh"
+          onChange={(v) => update({ electricityCo2: v })}
+        />
+        <NumberField label="Gas CO₂" value={s.gasCo2} step={0.01} min={0} max={0.5} unit="kg/kWh" onChange={(v) => update({ gasCo2: v })} />
       </Section>
     </>
   )
@@ -1269,6 +1281,39 @@ function UnderfloorSection({ room, tagUfh, onChange }: { room: Room; tagUfh?: Un
           </dl>
         </>
       )}
+    </Section>
+  )
+}
+
+function ClimateDataSection() {
+  const s = useStore((st) => st.house.simulation)
+  const update = useStore((st) => st.updateSimulation)
+  const month = MONTHS[Math.max(0, Math.min(11, s.month - 1))]
+  return (
+    <Section title="Climate data">
+      <SelectField
+        label="Climate"
+        value={s.climateProfile}
+        options={CLIMATE_PROFILES.map((p) => ({ value: p.id, label: p.name }))}
+        onChange={(climateProfile) => {
+          const p = CLIMATE_PROFILES.find((x) => x.id === climateProfile)
+          update({ climateProfile, ...(p ? { latitude: p.latitude } : {}) })
+        }}
+      />
+      <NumberField
+        label="Temperature offset"
+        value={s.climateOffset}
+        step={0.5}
+        min={-10}
+        max={10}
+        unit="K"
+        hint="Shift the climate warmer or colder, e.g. +1.5 K for a mild year"
+        onChange={(climateOffset) => update({ climateOffset })}
+      />
+      <button className="btn btn--subtle" onClick={() => update(typicalMonth(s.climateProfile, s.month, s.climateOffset))}>
+        Use typical {month} weather for the {s.durationHours} h run
+      </button>
+      <p className="muted small">Drives the Year view in the results panel. Approximate climate averages with simulated day-to-day weather.</p>
     </Section>
   )
 }

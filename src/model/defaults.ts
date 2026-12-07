@@ -52,6 +52,10 @@ export const DEFAULT_SIMULATION: SimulationSettings = {
     comfortHours: Array.from({ length: 24 }, (_, h) => h >= 7 && h < 23),
     setback: 3,
   },
+  climateProfile: 'debilt',
+  climateOffset: 0,
+  electricityCo2: 0.3,
+  gasCo2: 0.2,
 }
 
 /** Presets shown in the wall inspector. */

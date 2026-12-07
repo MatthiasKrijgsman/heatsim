@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import type { Level } from '../model/types'
 import { useStore } from '../store/useStore'
+import { roofShape } from '../model/roof'
 
 export const CUTAWAY_HEIGHT = 1.1
 
@@ -57,4 +58,23 @@ export function useLevelBelow(): { level: Level; elevation: number } | null {
     for (let k = 0; k < i - 1; k++) elevation += levels[k].height
     return { level: levels[i - 1], elevation }
   }, [levels, activeId])
+}
+
+/** The roof can be drawn: 3D, full walls, the top floor (whole house) visible, and the building has its own roof. */
+export function useRoofAvailable(): boolean {
+  const house = useStore((s) => s.house)
+  const view = useStore((s) => s.view)
+  const cutaway = useStore((s) => s.cutaway)
+  const activeId = useStore((s) => s.activeLevelId)
+  return useMemo(
+    () => view === '3d' && !cutaway && house.levels[house.levels.length - 1]?.id === activeId && !!roofShape(house),
+    [house, view, cutaway, activeId],
+  )
+}
+
+/** The roof is actually drawn (available and not hidden by the user). */
+export function useRoofVisible(): boolean {
+  const available = useRoofAvailable()
+  const show = useStore((s) => s.showRoof)
+  return available && show
 }
