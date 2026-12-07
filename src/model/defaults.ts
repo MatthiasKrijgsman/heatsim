@@ -1,10 +1,24 @@
-import type { BuildingSettings, HeatSource, HeatSourceType, House, Radiator, SimulationSettings, Vec2, Wall } from './types'
+import type {
+  BuildingSettings,
+  HeatSource,
+  HeatSourceType,
+  House,
+  Level,
+  Opening,
+  OpeningKind,
+  Radiator,
+  SimulationSettings,
+  Vec2,
+  Wall,
+} from './types'
 import { uid } from './geometry'
 
+export const DEFAULT_LEVEL_HEIGHT = 2.7
+
 export const DEFAULT_BUILDING: BuildingSettings = {
-  wallHeight: 2.6,
   roofU: 0.25,
   floorU: 0.3,
+  interFloorU: 1.5,
   airChanges: 0.6,
   thermalMass: 165,
   internalGains: 3,
@@ -32,6 +46,20 @@ export const WALL_PRESETS: { label: string; uValue: number; thickness: number }[
   { label: 'Interior partition', uValue: 1.8, thickness: 0.12 },
 ]
 
+export const WINDOW_PRESETS: { label: string; uValue: number }[] = [
+  { label: 'Single glazing', uValue: 5.1 },
+  { label: 'Double glazing (old)', uValue: 2.9 },
+  { label: 'HR++ double glazing', uValue: 1.3 },
+  { label: 'Triple glazing', uValue: 0.8 },
+]
+
+export const DOOR_PRESETS: { label: string; uValue: number }[] = [
+  { label: 'Interior door', uValue: 2.5 },
+  { label: 'Wooden door (old)', uValue: 3.0 },
+  { label: 'Insulated door', uValue: 1.4 },
+  { label: 'Passive house door', uValue: 0.8 },
+]
+
 export const THERMAL_MASS_PRESETS: { label: string; value: number }[] = [
   { label: 'Very light', value: 80 },
   { label: 'Light', value: 110 },
@@ -40,9 +68,14 @@ export const THERMAL_MASS_PRESETS: { label: string; value: number }[] = [
   { label: 'Very heavy', value: 370 },
 ]
 
-export function makeWall(a: Vec2, b: Vec2, building: BuildingSettings, overrides: Partial<Wall> = {}): Wall {
+export function makeLevel(name: string, height = DEFAULT_LEVEL_HEIGHT): Level {
+  return { id: uid('l'), name, height }
+}
+
+export function makeWall(levelId: string, a: Vec2, b: Vec2, building: BuildingSettings, overrides: Partial<Wall> = {}): Wall {
   return {
     id: uid('w'),
+    levelId,
     a: { ...a },
     b: { ...b },
     thickness: building.newWallThickness,
@@ -51,13 +84,20 @@ export function makeWall(a: Vec2, b: Vec2, building: BuildingSettings, overrides
   }
 }
 
-export function makeRadiator(position: Vec2, angle: number): Radiator {
-  return { id: uid('r'), position, angle, width: 1.0, height: 0.6, ratedOutput: 1500 }
+export function makeOpening(kind: OpeningKind, wallId: string, offset: number, overrides: Partial<Opening> = {}): Opening {
+  return kind === 'window'
+    ? { id: uid('o'), wallId, kind, offset, width: 1.2, height: 1.3, sill: 0.9, uValue: 1.3, ...overrides }
+    : { id: uid('o'), wallId, kind, offset, width: 0.9, height: 2.1, sill: 0, uValue: 1.4, ...overrides }
 }
 
-export function makeHeatSource(position: Vec2, type: HeatSourceType = 'heatpump'): HeatSource {
+export function makeRadiator(levelId: string, position: Vec2, angle: number): Radiator {
+  return { id: uid('r'), levelId, position, angle, width: 1.0, height: 0.6, ratedOutput: 1500 }
+}
+
+export function makeHeatSource(levelId: string, position: Vec2, type: HeatSourceType = 'heatpump'): HeatSource {
   return {
     id: uid('h'),
+    levelId,
     type,
     position,
     capacity: type === 'heatpump' ? 6000 : 24000,
@@ -70,37 +110,84 @@ export function makeHeatSource(position: Vec2, type: HeatSourceType = 'heatpump'
   }
 }
 
-/** A small three-room bungalow so the app opens with something to look at. */
+/** A two-storey house so the app opens with something to look at. */
 export function sampleHouse(): House {
   const building = { ...DEFAULT_BUILDING }
+  const ground = makeLevel('Ground floor')
+  const first = makeLevel('First floor', 2.6)
   const p = (x: number, y: number): Vec2 => ({ x: x - 5, y: y - 4 })
-  const ext = (a: Vec2, b: Vec2) => makeWall(a, b, building)
-  const int = (a: Vec2, b: Vec2) => makeWall(a, b, building, { thickness: 0.12, uValue: 1.8 })
-  const walls: Wall[] = [
-    ext(p(0, 0), p(10, 0)),
-    ext(p(10, 0), p(10, 8)),
-    ext(p(10, 8), p(0, 8)),
-    ext(p(0, 8), p(0, 0)),
-    int(p(6, 0), p(6, 8)),
-    int(p(6, 4.5), p(10, 4.5)),
-  ]
+  const walls: Wall[] = []
+  const openings: Opening[] = []
+  const ext = (level: string, a: Vec2, b: Vec2) => {
+    const w = makeWall(level, a, b, building)
+    walls.push(w)
+    return w
+  }
+  const int = (level: string, a: Vec2, b: Vec2) => {
+    const w = makeWall(level, a, b, building, { thickness: 0.12, uValue: 1.8 })
+    walls.push(w)
+    return w
+  }
+  const win = (w: Wall, offset: number, o: Partial<Opening> = {}) => openings.push(makeOpening('window', w.id, offset, o))
+  const door = (w: Wall, offset: number, o: Partial<Opening> = {}) => openings.push(makeOpening('door', w.id, offset, o))
+
+  // Ground floor: living room (west), study (south-east), kitchen (north-east).
+  const gS = ext(ground.id, p(0, 0), p(10, 0))
+  const gE = ext(ground.id, p(10, 0), p(10, 8))
+  const gN = ext(ground.id, p(10, 8), p(0, 8))
+  const gW = ext(ground.id, p(0, 8), p(0, 0))
+  const gMid = int(ground.id, p(6, 0), p(6, 8))
+  int(ground.id, p(6, 4.5), p(10, 4.5))
+  win(gS, 1.8, { width: 2.0 })
+  win(gS, 4.4, { width: 1.2 })
+  win(gS, 8, { width: 1.4 })
+  win(gW, 4, { width: 1.6 })
+  win(gN, 6.5, { width: 1.6 })
+  win(gE, 6.25, { width: 1.0, sill: 1.1, height: 1.1 })
+  door(gN, 2.2, { width: 1.0, uValue: 1.4 })
+  door(gMid, 2.25, { uValue: 2.5 })
+  door(gMid, 6.5, { uValue: 2.5 })
+
+  // First floor: main bedroom (west), bedroom (south-east), bathroom (north-east).
+  const fS = ext(first.id, p(0, 0), p(10, 0))
+  const fE = ext(first.id, p(10, 0), p(10, 8))
+  const fN = ext(first.id, p(10, 8), p(0, 8))
+  const fW = ext(first.id, p(0, 8), p(0, 0))
+  const fMid = int(first.id, p(5, 0), p(5, 8))
+  int(first.id, p(5, 4.5), p(10, 4.5))
+  win(fS, 2.5, { width: 1.6 })
+  win(fS, 7.5, { width: 1.2 })
+  win(fW, 4, { width: 1.0 })
+  win(fN, 2, { width: 0.8, sill: 1.4, height: 0.8 })
+  win(fE, 6.25, { width: 0.6, sill: 1.5, height: 0.7 })
+  door(fMid, 3.5, { uValue: 2.5 })
+  door(fMid, 6.5, { uValue: 2.5 })
+
   const inset = 0.15 + 0.06
   const radiators: Radiator[] = [
-    { ...makeRadiator(p(2, inset), 0), width: 1.4, ratedOutput: 2200 },
-    { ...makeRadiator(p(3, 8 - inset), 0), width: 1.4, ratedOutput: 2200 },
-    { ...makeRadiator(p(8, inset), 0), width: 1.0, ratedOutput: 1500 },
-    { ...makeRadiator(p(10 - inset, 6.25), Math.PI / 2), width: 1.0, ratedOutput: 1400 },
+    { ...makeRadiator(ground.id, p(1.8, inset), 0), width: 1.6, ratedOutput: 2400 },
+    { ...makeRadiator(ground.id, p(inset, 4), Math.PI / 2), width: 1.4, ratedOutput: 2000 },
+    { ...makeRadiator(ground.id, p(8, inset), 0), width: 1.2, ratedOutput: 1800 },
+    { ...makeRadiator(ground.id, p(10 - inset, 7.2), Math.PI / 2), width: 1.0, ratedOutput: 1500 },
+    { ...makeRadiator(first.id, p(2.5, inset), 0), width: 1.6, ratedOutput: 2600 },
+    { ...makeRadiator(first.id, p(7.5, inset), 0), width: 1.0, ratedOutput: 1400 },
+    { ...makeRadiator(first.id, p(10 - inset, 7.2), Math.PI / 2), width: 1.0, height: 0.9, ratedOutput: 2700 },
   ]
   return {
-    version: 1,
-    name: 'Sample bungalow',
+    version: 2,
+    name: 'Sample house',
+    levels: [ground, first],
     walls,
+    openings,
     radiators,
-    heatSources: [{ ...makeHeatSource(p(6.6, 7.3), 'heatpump'), flowTemp: 50 }],
+    heatSources: [{ ...makeHeatSource(ground.id, p(6.6, 7.3), 'heatpump'), capacity: 8000, flowTemp: 55 }],
     roomTags: [
-      { id: uid('t'), position: p(3, 4), name: 'Living room' },
-      { id: uid('t'), position: p(8, 2.25), name: 'Bedroom', setpoint: 18 },
-      { id: uid('t'), position: p(8, 6.25), name: 'Kitchen' },
+      { id: uid('t'), levelId: ground.id, position: p(3, 4), name: 'Living room' },
+      { id: uid('t'), levelId: ground.id, position: p(8, 2.25), name: 'Study' },
+      { id: uid('t'), levelId: ground.id, position: p(8, 6.25), name: 'Kitchen' },
+      { id: uid('t'), levelId: first.id, position: p(2.5, 4), name: 'Main bedroom', setpoint: 18 },
+      { id: uid('t'), levelId: first.id, position: p(7.5, 2.25), name: 'Bedroom', setpoint: 18 },
+      { id: uid('t'), levelId: first.id, position: p(7.5, 6.25), name: 'Bathroom', setpoint: 22 },
     ],
     building,
     simulation: { ...DEFAULT_SIMULATION },
@@ -109,9 +196,11 @@ export function sampleHouse(): House {
 
 export function emptyHouse(): House {
   return {
-    version: 1,
+    version: 2,
     name: 'Untitled house',
+    levels: [makeLevel('Ground floor')],
     walls: [],
+    openings: [],
     radiators: [],
     heatSources: [],
     roomTags: [],

@@ -3,6 +3,7 @@ import { useSimulation, useTimeIndex } from '../store/useSimulation'
 import { tempCSS } from '../ui/colors'
 import { Anchor } from './overlay'
 import { useToolState } from './ToolLayer'
+import { useLevelViews } from './display'
 
 /** DOM labels drawn over the canvas: room names + temperatures, heat source tag, drawing measurements. */
 export function SceneOverlay() {
@@ -14,16 +15,21 @@ export function SceneOverlay() {
   const sources = useStore((s) => s.house.heatSources)
   const measure = useToolState((s) => s.measure)
   const t = useTimeIndex()
+  const views = useLevelViews()
+  const active = views.find((v) => v.active)
+  const visible = new Map(views.map((v) => [v.level.id, v]))
   const res = scenario === 'on' ? sim.on : sim.off
   const heating = scenario === 'on' && (sim.on?.heat[t] ?? 0) > 1
 
   return (
     <div className="scene-overlay">
       {sim.zones.rooms.map((r, i) => {
+        // Only the floor being edited gets labels; lower floors would clutter the view.
+        if (!active || r.levelId !== active.level.id) return null
         const temp = res ? res.rooms[i][t] : r.setpoint
         const sel = selection?.kind === 'room' && selection.id === r.key
         return (
-          <Anchor key={r.key} position={[r.label.x, 0.05, r.label.y]}>
+          <Anchor key={r.key} position={[r.label.x, active.elevation + 0.05, r.label.y]}>
             <button
               className={`room-label ${sel ? 'room-label--selected' : ''}`}
               style={{ pointerEvents: tool === 'select' ? 'auto' : 'none' }}
@@ -36,8 +42,8 @@ export function SceneOverlay() {
           </Anchor>
         )
       })}
-      {sources.map((s) => (
-        <Anchor key={s.id} position={[s.position.x, s.type === 'heatpump' ? 1.4 : 1.25, s.position.y]}>
+      {sources.filter((s) => active && s.levelId === active.level.id).map((s) => (
+        <Anchor key={s.id} position={[s.position.x, visible.get(s.levelId)!.elevation + (s.type === 'heatpump' ? 1.4 : 1.25), s.position.y]}>
           <div className={`tag-pill ${heating ? 'tag-pill--warm' : ''}`}>{s.type === 'heatpump' ? 'Heat pump' : 'Gas boiler'}</div>
         </Anchor>
       ))}

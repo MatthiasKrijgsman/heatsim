@@ -2,7 +2,8 @@
  * Core data model. Everything the user edits lives in `House`, which is what
  * gets persisted, undone/redone and fed into the simulation.
  *
- * Plan coordinates are metres. `Vec2.y` in the plan maps to world Z in 3D.
+ * Plan coordinates are metres. `Vec2.y` in the plan maps to world Z in 3D;
+ * a level's elevation maps to world Y.
  */
 
 export interface Vec2 {
@@ -10,8 +11,17 @@ export interface Vec2 {
   y: number
 }
 
+/** A storey. Levels are stacked in array order: index 0 is the ground floor. */
+export interface Level {
+  id: string
+  name: string
+  /** floor-to-floor height, metres (also the wall height on this level) */
+  height: number
+}
+
 export interface Wall {
   id: string
+  levelId: string
   a: Vec2
   b: Vec2
   /** metres */
@@ -20,8 +30,28 @@ export interface Wall {
   uValue: number
 }
 
+export type OpeningKind = 'window' | 'door'
+
+/** A window or door cut into a wall. Lives on its wall and moves with it. */
+export interface Opening {
+  id: string
+  wallId: string
+  kind: OpeningKind
+  /** distance from wall.a to the opening centre, metres */
+  offset: number
+  /** metres */
+  width: number
+  /** metres */
+  height: number
+  /** bottom of the opening above the floor, metres (0 for doors) */
+  sill: number
+  /** W/(m²·K) */
+  uValue: number
+}
+
 export interface Radiator {
   id: string
+  levelId: string
   /** centre of the radiator, just in front of the wall face */
   position: Vec2
   /** direction along the wall, radians (plan space) */
@@ -39,6 +69,7 @@ export type FlowControl = 'fixed' | 'weather'
 
 export interface HeatSource {
   id: string
+  levelId: string
   type: HeatSourceType
   position: Vec2
   /** nominal thermal capacity in W */
@@ -56,9 +87,10 @@ export interface HeatSource {
   boilerEfficiency: number
 }
 
-/** A named anchor point. The room that contains it takes its name and overrides. */
+/** A named anchor point. The room on its level that contains it takes its name and overrides. */
 export interface RoomTag {
   id: string
+  levelId: string
   position: Vec2
   name: string
   /** optional per-room setpoint override (°C) */
@@ -66,12 +98,12 @@ export interface RoomTag {
 }
 
 export interface BuildingSettings {
-  /** storey height, metres */
-  wallHeight: number
-  /** W/(m²·K) */
+  /** W/(m²·K) — top of rooms with no room above */
   roofU: number
-  /** W/(m²·K) — to ground */
+  /** W/(m²·K) — ground floor to ground, and upper floors overhanging outside air */
   floorU: number
+  /** W/(m²·K) — between a room and the room directly above/below it */
+  interFloorU: number
   /** air changes per hour (infiltration + ventilation) */
   airChanges: number
   /** effective internal heat capacity, kJ/(m²·K) of floor area (ISO 13790 classes) */
@@ -101,9 +133,11 @@ export interface SimulationSettings {
 }
 
 export interface House {
-  version: 1
+  version: 2
   name: string
+  levels: Level[]
   walls: Wall[]
+  openings: Opening[]
   radiators: Radiator[]
   heatSources: HeatSource[]
   roomTags: RoomTag[]
@@ -111,7 +145,7 @@ export interface House {
   simulation: SimulationSettings
 }
 
-export type ObjectKind = 'wall' | 'radiator' | 'heatSource' | 'room'
+export type ObjectKind = 'wall' | 'opening' | 'radiator' | 'heatSource' | 'room'
 
 export interface Selection {
   kind: ObjectKind

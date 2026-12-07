@@ -36,6 +36,14 @@ function useShortcuts() {
         s.setPlaying(!s.playing)
         return
       }
+      if (e.key === 'PageUp' || e.key === 'PageDown') {
+        e.preventDefault()
+        const levels = s.house.levels
+        const i = levels.findIndex((l) => l.id === s.activeLevelId)
+        const next = levels[Math.max(0, Math.min(levels.length - 1, i + (e.key === 'PageUp' ? 1 : -1)))]
+        if (next) s.setActiveLevel(next.id)
+        return
+      }
       if (e.key.toLowerCase() === 'p') {
         s.setView(s.view === '3d' ? 'plan' : '3d')
         return

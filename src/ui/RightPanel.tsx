@@ -1,9 +1,9 @@
-import { AlertTriangle, Flame, Heater, Info, PenLine, Trash2 } from 'lucide-react'
-import { useStore } from '../store/useStore'
+import { AlertTriangle, AppWindow, DoorOpen, Flame, Heater, Info, Layers, PenLine, Plus, Trash2 } from 'lucide-react'
+import { useActiveLevel, useStore } from '../store/useStore'
 import { useSimulation, useTimeIndex } from '../store/useSimulation'
-import { THERMAL_MASS_PRESETS, WALL_PRESETS } from '../model/defaults'
-import { add, scale, sub, wallLength } from '../model/geometry'
-import type { HeatSource, Radiator, Wall } from '../model/types'
+import { DOOR_PRESETS, THERMAL_MASS_PRESETS, WALL_PRESETS, WINDOW_PRESETS } from '../model/defaults'
+import { add, clampOpeningOffset, scale, sub, wallLength } from '../model/geometry'
+import type { HeatSource, Opening, Radiator, Wall } from '../model/types'
 import { heatPumpCOP, boilerEfficiency, flowTemperature, radiatorOutput } from '../sim/physics'
 import { NumberField, Section, SelectField, Segmented, TextField } from './controls'
 import { SERIES, tempCSS } from './colors'
@@ -41,6 +41,11 @@ function Inspector() {
     const w = house.walls.find((x) => x.id === selection.id)
     if (w) return <WallInspector wall={w} />
   }
+  if (selection?.kind === 'opening') {
+    const o = house.openings.find((x) => x.id === selection.id)
+    const w = o && house.walls.find((x) => x.id === o.wallId)
+    if (o && w) return <OpeningInspector opening={o} wall={w} />
+  }
   if (selection?.kind === 'radiator') {
     const r = house.radiators.find((x) => x.id === selection.id)
     if (r) return <RadiatorInspector r={r} />
@@ -59,29 +64,52 @@ function Overview() {
   const select = useStore((s) => s.select)
   const scenario = useStore((s) => s.scenario)
   const t = useTimeIndex()
+  const setActiveLevel = useStore((s) => s.setActiveLevel)
   const res = scenario === 'on' ? sim.on : sim.off
+  const multi = house.levels.length > 1
   return (
     <>
       <Section title={`Rooms · ${sim.zones.rooms.length}`}>
         {sim.zones.rooms.length === 0 && <p className="muted">Closed rooms appear here automatically once walls enclose a space.</p>}
-        <div className="list">
-          {sim.zones.rooms.map((r, i) => {
-            const temp = res ? res.rooms[i][t] : r.setpoint
-            return (
-              <button key={r.key} className="list__row" onClick={() => select({ kind: 'room', id: r.key })}>
-                <span className="swatch" style={{ background: tempCSS(temp, r.setpoint) }} />
-                <span className="list__main">{r.name}</span>
-                <span className="list__meta">{r.area.toFixed(1)} m²</span>
-                <span className="list__value">{temp.toFixed(1)} °C</span>
-              </button>
-            )
-          })}
-        </div>
+        {[...house.levels].reverse().map((level) => {
+          const rooms = sim.zones.rooms.filter((r) => r.levelId === level.id)
+          if (!rooms.length) return null
+          return (
+            <div key={level.id} className="list">
+              {multi && <div className="list__group">{level.name}</div>}
+              {rooms.map((r) => {
+                const temp = res ? res.rooms[r.index][t] : r.setpoint
+                return (
+                  <button
+                    key={r.key}
+                    className="list__row"
+                    onClick={() => {
+                      setActiveLevel(r.levelId)
+                      select({ kind: 'room', id: r.key })
+                    }}
+                  >
+                    <span className="swatch" style={{ background: tempCSS(temp, r.setpoint) }} />
+                    <span className="list__main">{r.name}</span>
+                    <span className="list__meta">{r.area.toFixed(1)} m²</span>
+                    <span className="list__value">{temp.toFixed(1)} °C</span>
+                  </button>
+                )
+              })}
+            </div>
+          )
+        })}
       </Section>
       <Section title="Objects">
         <div className="list">
           {house.heatSources.map((s) => (
-            <button key={s.id} className="list__row" onClick={() => select({ kind: 'heatSource', id: s.id })}>
+            <button
+              key={s.id}
+              className="list__row"
+              onClick={() => {
+                setActiveLevel(s.levelId)
+                select({ kind: 'heatSource', id: s.id })
+              }}
+            >
               <Flame size={14} className="list__icon" />
               <span className="list__main">{s.type === 'heatpump' ? 'Heat pump' : 'Gas boiler'}</span>
               <span className="list__value">{(s.capacity / 1000).toFixed(1)} kW</span>
@@ -91,6 +119,16 @@ function Overview() {
             <Heater size={14} className="list__icon" />
             <span className="list__main">Radiators</span>
             <span className="list__value">{house.radiators.length}</span>
+          </div>
+          <div className="list__row list__row--static">
+            <AppWindow size={14} className="list__icon" />
+            <span className="list__main">Windows</span>
+            <span className="list__value">{house.openings.filter((o) => o.kind === 'window').length}</span>
+          </div>
+          <div className="list__row list__row--static">
+            <DoorOpen size={14} className="list__icon" />
+            <span className="list__main">Doors</span>
+            <span className="list__value">{house.openings.filter((o) => o.kind === 'door').length}</span>
           </div>
           <div className="list__row list__row--static">
             <PenLine size={14} className="list__icon" />
@@ -112,7 +150,7 @@ function Overview() {
         </Section>
       )}
       <p className="panel__help">
-        Select an object to edit it. Draw with <kbd>W</kbd> walls or <kbd>R</kbd> rooms, add radiators with <kbd>A</kbd> and a heat source with <kbd>H</kbd>.
+        Select an object to edit it. Draw with <kbd>W</kbd> walls or <kbd>R</kbd> rooms, cut <kbd>N</kbd> windows and <kbd>D</kbd> doors into walls, add radiators with <kbd>A</kbd> and a heat source with <kbd>H</kbd>. Switch floors in the viewport's floor picker.
       </p>
     </>
   )
@@ -138,7 +176,10 @@ function WallInspector({ wall }: { wall: Wall }) {
   const del = useStore((s) => s.deleteSelection)
   const sim = useSimulation()
   const L = wallLength(wall)
-  const contacts = sim.zones.rooms.flatMap((r) => r.exterior.filter((c) => c.wallId === wall.id).map((c) => ({ room: r.name, area: c.area })))
+  const allOpenings = useStore((s) => s.house.openings)
+  const openings = allOpenings.filter((o) => o.wallId === wall.id)
+  const select = useStore((s) => s.select)
+  const contacts = sim.zones.rooms.flatMap((r) => r.exterior.filter((c) => c.id === wall.id).map((c) => ({ room: r.name, area: c.area })))
   const extArea = contacts.reduce((a, c) => a + c.area, 0)
   const lossAtMean = extArea * wall.uValue * (useStore.getState().house.simulation.setpoint - useStore.getState().house.simulation.outsideMean)
   const preset = WALL_PRESETS.findIndex((p) => p.uValue === wall.uValue && p.thickness === wall.thickness)
@@ -167,13 +208,29 @@ function WallInspector({ wall }: { wall: Wall }) {
           onChange={(i) => i >= 0 && update(wall.id, { uValue: WALL_PRESETS[i].uValue, thickness: WALL_PRESETS[i].thickness })}
         />
         <NumberField label="U-value" value={wall.uValue} step={0.01} min={0.05} max={6} unit="W/m²K" onChange={(v) => update(wall.id, { uValue: v })} />
-        <button className="btn btn--subtle" onClick={() => updateAll({ uValue: wall.uValue, thickness: wall.thickness })}>
-          Apply to all walls
+        <button className="btn btn--subtle" onClick={() => updateAll(wall.levelId, { uValue: wall.uValue, thickness: wall.thickness })}>
+          Apply to all walls on this floor
         </button>
       </Section>
+      {openings.length > 0 && (
+        <Section title={`Openings · ${openings.length}`}>
+          <div className="list">
+            {openings.map((o) => (
+              <button key={o.id} className="list__row" onClick={() => select({ kind: 'opening', id: o.id })}>
+                {o.kind === 'window' ? <AppWindow size={14} className="list__icon" /> : <DoorOpen size={14} className="list__icon" />}
+                <span className="list__main">{o.kind === 'window' ? 'Window' : 'Door'}</span>
+                <span className="list__meta">
+                  {o.width.toFixed(2)} × {o.height.toFixed(2)} m
+                </span>
+                <span className="list__value">U {o.uValue}</span>
+              </button>
+            ))}
+          </div>
+        </Section>
+      )}
       <Section title="Heat loss">
         <dl className="kv">
-          <dt>Exposed to outside</dt>
+          <dt>Solid wall exposed to outside</dt>
           <dd>{extArea > 0 ? `${extArea.toFixed(1)} m²` : 'Interior'}</dd>
           {extArea > 0 && (
             <>
@@ -342,13 +399,20 @@ function RoomInspector({ roomKey }: { roomKey: string }) {
   const loss = sim.losses[i]
   const tag = house.roomTags.find((x) => x.id === room.tagId)
   const save = (p: { name?: string; setpoint?: number | undefined }) =>
-    upsert({ position: tag?.position ?? room.label, name: tag?.name ?? room.name, setpoint: tag?.setpoint, ...p }, tag?.id)
+    upsert(
+      { levelId: room.levelId, position: tag?.position ?? room.label, name: tag?.name ?? room.name, setpoint: tag?.setpoint, ...p },
+      tag?.id,
+    )
   const parts = [
     { label: 'Walls', value: loss.walls, color: SERIES[0] },
-    { label: 'Roof', value: loss.roof, color: SERIES[1] },
-    { label: 'Floor', value: loss.floor, color: SERIES[2] },
-    { label: 'Ventilation', value: loss.ventilation, color: SERIES[3] },
-  ]
+    { label: 'Windows', value: loss.windows, color: SERIES[1] },
+    { label: 'Doors', value: loss.doors, color: SERIES[2] },
+    { label: 'Roof', value: loss.roof, color: SERIES[3] },
+    { label: 'Floor', value: loss.floor, color: SERIES[4] },
+    { label: 'Ventilation', value: loss.ventilation, color: SERIES[5] },
+    { label: 'To cooler rooms', value: Math.max(0, loss.neighbors), color: SERIES[6] },
+  ].filter((p) => p.value > 0.5)
+  const levelName = house.levels.find((l) => l.id === room.levelId)?.name
   const total = Math.max(1, loss.total)
   const custom = tag?.setpoint !== undefined
   const ok = loss.radiatorCapacity >= loss.total * 0.98
@@ -363,12 +427,27 @@ function RoomInspector({ roomKey }: { roomKey: string }) {
         </label>
         {custom && <NumberField label="Setpoint" value={room.setpoint} step={0.5} min={5} max={30} unit="°C" onChange={(v) => save({ setpoint: v })} />}
         <dl className="kv">
+          {house.levels.length > 1 && (
+            <>
+              <dt>Floor</dt>
+              <dd>{levelName}</dd>
+            </>
+          )}
           <dt>Floor area</dt>
           <dd>{room.area.toFixed(1)} m²</dd>
           <dt>Volume</dt>
           <dd>{room.volume.toFixed(1)} m³</dd>
           <dt>Exterior wall</dt>
-          <dd>{room.exterior.reduce((a, c) => a + c.area, 0).toFixed(1)} m²</dd>
+          <dd>{room.exterior.filter((c) => c.kind === 'wall').reduce((a, c) => a + c.area, 0).toFixed(1)} m²</dd>
+          <dt>Windows · doors</dt>
+          <dd>
+            {room.exterior.filter((c) => c.kind === 'window').reduce((a, c) => a + c.area, 0).toFixed(1)} ·{' '}
+            {room.exterior.filter((c) => c.kind === 'door').reduce((a, c) => a + c.area, 0).toFixed(1)} m²
+          </dd>
+          <dt>Roof · exposed floor</dt>
+          <dd>
+            {room.roofArea.toFixed(1)} · {(room.groundArea + room.exposedFloorArea).toFixed(1)} m²
+          </dd>
         </dl>
       </Section>
       <Section title={`Heat loss · ${fmtW(loss.total)}`}>
@@ -415,10 +494,29 @@ function BuildingTab() {
   const preset = WALL_PRESETS.findIndex((p) => p.uValue === b.newWallU && p.thickness === b.newWallThickness)
   return (
     <>
+      <FloorsSection />
       <Section title="Envelope">
-        <NumberField label="Wall height" value={b.wallHeight} step={0.1} min={2} max={6} unit="m" onChange={(v) => update({ wallHeight: v })} />
         <NumberField label="Roof U-value" value={b.roofU} step={0.01} min={0.05} max={5} unit="W/m²K" onChange={(v) => update({ roofU: v })} />
-        <NumberField label="Floor U-value" value={b.floorU} step={0.01} min={0.05} max={5} unit="W/m²K" onChange={(v) => update({ floorU: v })} />
+        <NumberField
+          label="Floor U-value"
+          value={b.floorU}
+          step={0.01}
+          min={0.05}
+          max={5}
+          unit="W/m²K"
+          hint="Ground floor to ground, and upper floors that overhang outside air"
+          onChange={(v) => update({ floorU: v })}
+        />
+        <NumberField
+          label="Between floors"
+          value={b.interFloorU}
+          step={0.05}
+          min={0.1}
+          max={5}
+          unit="W/m²K"
+          hint="Ceiling/floor between a room and the room above it"
+          onChange={(v) => update({ interFloorU: v })}
+        />
         <NumberField
           label="Air changes"
           value={b.airChanges}
@@ -501,5 +599,134 @@ function ClimateTab() {
         <NumberField label="Gas" value={s.gasPrice} step={0.01} min={0} max={2} unit="€/kWh" onChange={(v) => update({ gasPrice: v })} />
       </Section>
     </>
+  )
+}
+
+function OpeningInspector({ opening, wall }: { opening: Opening; wall: Wall }) {
+  const update = useStore((s) => s.updateOpening)
+  const del = useStore((s) => s.deleteSelection)
+  const sim = useSimulation()
+  const s = useStore((st) => st.house.simulation)
+  const level = useStore((st) => st.house.levels.find((l) => l.id === wall.levelId))
+  const isWindow = opening.kind === 'window'
+  const presets = isWindow ? WINDOW_PRESETS : DOOR_PRESETS
+  const preset = presets.findIndex((p) => p.uValue === opening.uValue)
+  const contact = sim.zones.rooms.flatMap((r) => r.exterior.filter((c) => c.id === opening.id).map((c) => ({ room: r, c })))[0]
+  const patch = (p: Partial<Opening>) => update(opening.id, p)
+  const maxHeight = (level?.height ?? 2.7) - opening.sill
+  const L = wallLength(wall)
+  return (
+    <>
+      <InspectorHeader icon={isWindow ? <AppWindow size={15} /> : <DoorOpen size={15} />} title={isWindow ? 'Window' : 'Door'} onDelete={del} />
+      <Section title="Size">
+        <NumberField
+          label="Width"
+          value={opening.width}
+          step={0.05}
+          min={0.3}
+          max={Math.max(0.3, L - wall.thickness)}
+          unit="m"
+          onChange={(v) => patch({ width: v, offset: clampOpeningOffset(wall, v, opening.offset) })}
+        />
+        <NumberField label="Height" value={opening.height} step={0.05} min={0.3} max={Math.max(0.3, maxHeight)} unit="m" onChange={(v) => patch({ height: v })} />
+        {isWindow && (
+          <NumberField
+            label="Sill height"
+            value={opening.sill}
+            step={0.05}
+            min={0}
+            max={Math.max(0, (level?.height ?? 2.7) - 0.3)}
+            unit="m"
+            onChange={(v) => patch({ sill: v, height: Math.min(opening.height, (level?.height ?? 2.7) - v) })}
+          />
+        )}
+        <NumberField
+          label="Position"
+          value={opening.offset}
+          step={0.05}
+          min={0}
+          max={L}
+          unit="m"
+          hint="Distance of the centre from the wall's start point"
+          onChange={(v) => patch({ offset: clampOpeningOffset(wall, opening.width, v) })}
+        />
+      </Section>
+      <Section title="Construction">
+        <SelectField
+          label="Preset"
+          value={preset}
+          options={[{ value: -1, label: 'Custom' }, ...presets.map((p, i) => ({ value: i, label: p.label }))]}
+          onChange={(i) => i >= 0 && patch({ uValue: presets[i].uValue })}
+        />
+        <NumberField label="U-value" value={opening.uValue} step={0.05} min={0.3} max={7} unit="W/m²K" onChange={(v) => patch({ uValue: v })} />
+      </Section>
+      <Section title="Heat loss">
+        <dl className="kv">
+          <dt>Area</dt>
+          <dd>{(opening.width * Math.min(opening.height, maxHeight)).toFixed(2)} m²</dd>
+          {contact ? (
+            <>
+              <dt>Room</dt>
+              <dd>{contact.room.name}</dd>
+              <dt>Loss at mean outside temp</dt>
+              <dd>{fmtW(contact.c.area * contact.c.uValue * (contact.room.setpoint - s.outsideMean))}</dd>
+              <dt>vs. same area of wall</dt>
+              <dd>{fmtW(contact.c.area * wall.uValue * (contact.room.setpoint - s.outsideMean))}</dd>
+            </>
+          ) : (
+            <>
+              <dt>Between</dt>
+              <dd>Two rooms (interior)</dd>
+            </>
+          )}
+        </dl>
+      </Section>
+    </>
+  )
+}
+
+function FloorsSection() {
+  const levels = useStore((s) => s.house.levels)
+  const active = useActiveLevel()
+  const setActive = useStore((s) => s.setActiveLevel)
+  const update = useStore((s) => s.updateLevel)
+  const del = useStore((s) => s.deleteLevel)
+  const addLevel = useStore((s) => s.addLevel)
+  return (
+    <Section
+      title="Floors"
+      actions={
+        <button className="btn btn--xs" onClick={() => addLevel(true)} data-tip="Add a floor on top, copying the top floor's walls and windows">
+          <Plus size={13} /> Add floor
+        </button>
+      }
+    >
+      {[...levels].reverse().map((l) => (
+        <div key={l.id} className={`floor-row ${l.id === active.id ? 'is-active' : ''}`} onClick={() => setActive(l.id)}>
+          <Layers size={14} className="list__icon" />
+          <input
+            className="floor-row__name"
+            value={l.name}
+            onChange={(e) => update(l.id, { name: e.target.value })}
+            onClick={(e) => e.stopPropagation()}
+            aria-label="Floor name"
+          />
+          <span className="floor-row__height">
+            <NumberField label="" value={l.height} step={0.05} min={2} max={6} unit="m" onChange={(v) => update(l.id, { height: v })} />
+          </span>
+          <button
+            className="icon-btn icon-btn--ghost icon-btn--danger"
+            disabled={levels.length < 2}
+            onClick={(e) => {
+              e.stopPropagation()
+              if (confirm(`Delete ${l.name} and everything on it?`)) del(l.id)
+            }}
+            aria-label={`Delete ${l.name}`}
+          >
+            <Trash2 size={14} />
+          </button>
+        </div>
+      ))}
+    </Section>
   )
 }

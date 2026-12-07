@@ -1,15 +1,26 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { useThree } from '@react-three/fiber'
 import { create } from 'zustand'
-import type { Vec2, Wall } from '../model/types'
-import { makeRadiator, makeWall, makeHeatSource } from '../model/defaults'
-import { dist, eq, nearestWall, radiatorPlacement, snapPoint, snapToGrid, type SnapResult } from '../model/geometry'
+import type { Opening, OpeningKind, Vec2, Wall } from '../model/types'
+import { makeHeatSource, makeOpening, makeRadiator, makeWall } from '../model/defaults'
+import {
+  clampOpeningOffset,
+  dist,
+  eq,
+  nearestWall,
+  radiatorPlacement,
+  snapPoint,
+  snapToGrid,
+  wallLength,
+  type SnapResult,
+  type WallHit,
+} from '../model/geometry'
 import { moveJoint, useStore } from '../store/useStore'
 import { ACCENT, WARM } from '../ui/colors'
 import { endDrag, useDrag } from './drag'
-import { HeatSourceMesh, RadiatorMesh } from './Objects'
-import { useDisplayWallHeight } from './display'
+import { HeatSourceMesh, OpeningMesh, RadiatorMesh } from './Objects'
+import { useActiveLevelView, useLevelBelow } from './display'
 
 /** Cursor info shared with the HUD overlay. */
 export interface Measure {
@@ -23,15 +34,34 @@ export const useToolState = create<{ cursor: Vec2 | null; chain: number; rectSta
   measure: null,
 }))
 
-const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0)
 const CLICK_TOLERANCE = 5
+
+/** Where an opening of `width` lands on the hovered wall, and whether it collides with another opening. */
+export function openingPlacement(hit: WallHit, width: number, openings: Opening[], ignoreId?: string) {
+  const wall = hit.wall
+  const offset = clampOpeningOffset(wall, width, hit.t * wallLength(wall))
+  const fits = wallLength(wall) >= width + wall.thickness
+  const clash = openings.some(
+    (o) => o.wallId === wall.id && o.id !== ignoreId && Math.abs(o.offset - offset) < (o.width + width) / 2 + 0.05,
+  )
+  return { wall, offset, valid: fits && !clash }
+}
 
 export function ToolLayer() {
   const { gl, camera, raycaster } = useThree()
   const tool = useStore((s) => s.tool)
-  const walls = useStore((s) => s.house.walls)
+  const allWalls = useStore((s) => s.house.walls)
+  const openings = useStore((s) => s.house.openings)
   const building = useStore((s) => s.house.building)
-  const displayHeight = useDisplayWallHeight()
+  const view = useActiveLevelView()
+  const below = useLevelBelow()
+  const levelId = view.level.id
+  const walls = useMemo(() => allWalls.filter((w) => w.levelId === levelId), [allWalls, levelId])
+  // Snapping also considers the floor below, so storeys line up.
+  const snapWalls = useMemo(
+    () => (below ? [...walls, ...allWalls.filter((w) => w.levelId === below.level.id)] : walls),
+    [walls, allWalls, below],
+  )
 
   const [cursor, setCursor] = useState<SnapResult | null>(null)
   const [ground, setGround] = useState<Vec2 | null>(null)
@@ -40,15 +70,16 @@ export function ToolLayer() {
   const shift = useRef(false)
   const down = useRef<{ x: number; y: number; button: number } | null>(null)
 
-  // Reset transient tool state when switching tools.
+  // Reset transient tool state when switching tools or levels.
   useEffect(() => {
     setChain([])
     setRectStart(null)
     setCursor(null)
-  }, [tool])
+    setGround(null)
+  }, [tool, levelId])
 
   useEffect(() => {
-    const h = displayHeight + 0.3
+    const h = view.elevation + view.displayHeight + 0.3
     const c = cursor?.point
     const last = chain[chain.length - 1]
     let measure: Measure | null = null
@@ -60,29 +91,31 @@ export function ToolLayer() {
         position: [(rectStart.x + c.x) / 2, h, (rectStart.y + c.y) / 2],
       }
     }
-    useToolState.setState({ cursor: c ?? null, chain: chain.length, rectStart: !!rectStart, measure })
-  }, [cursor, chain, rectStart, tool, displayHeight])
+    useToolState.setState({ cursor: c ?? ground ?? null, chain: chain.length, rectStart: !!rectStart, measure })
+  }, [cursor, ground, chain, rectStart, tool, view.elevation, view.displayHeight])
 
   // Latest values for the DOM listeners below.
-  const live = useRef({ tool, walls, building, chain, rectStart, cursor })
-  live.current = { tool, walls, building, chain, rectStart, cursor }
+  const live = useRef({ tool, walls, snapWalls, openings, building, chain, rectStart, levelId, elevation: view.elevation })
+  live.current = { tool, walls, snapWalls, openings, building, chain, rectStart, levelId, elevation: view.elevation }
 
   useEffect(() => {
     const el = gl.domElement
     const ndc = new THREE.Vector2()
     const hit = new THREE.Vector3()
+    const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0)
 
     const groundAt = (e: PointerEvent | MouseEvent): Vec2 | null => {
       const rect = el.getBoundingClientRect()
       ndc.set(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1)
       raycaster.setFromCamera(ndc, camera)
+      plane.constant = -live.current.elevation
       return raycaster.ray.intersectPlane(plane, hit) ? { x: hit.x, y: hit.z } : null
     }
 
     const snap = (p: Vec2, from?: Vec2, exclude?: (w: Wall) => boolean): SnapResult => {
       const st = useStore.getState()
       const free = shift.current || !st.snap
-      const ws = exclude ? live.current.walls.filter((w) => !exclude(w)) : live.current.walls
+      const ws = exclude ? live.current.snapWalls.filter((w) => !exclude(w)) : live.current.snapWalls
       return snapPoint(p, ws, st.gridSize, { free, from })
     }
 
@@ -90,8 +123,7 @@ export function ToolLayer() {
       shift.current = e.shiftKey
       const p = groundAt(e)
       if (!p) return
-      const drag = useDrag.getState().drag
-      if (drag) {
+      if (useDrag.getState().drag) {
         applyDrag(p)
         return
       }
@@ -100,8 +132,7 @@ export function ToolLayer() {
       if (tool === 'wall') setCursor(snap(p, chain[chain.length - 1]))
       else if (tool === 'room') setCursor(snap(p))
       else if (tool === 'heatSource') setCursor({ point: snapToGrid(p, useStore.getState().gridSize), kind: 'grid' })
-      else if (tool === 'radiator') setCursor({ point: p, kind: 'free' })
-      else useToolState.setState({ cursor: p })
+      else setCursor(null)
     }
 
     const applyDrag = (p: Vec2) => {
@@ -109,11 +140,12 @@ export function ToolLayer() {
       const st = useStore.getState()
       const h0 = st.gestureStart ?? st.house
       const t = drag.target
+      const { walls, levelId } = live.current
       if (t.kind === 'joint') {
         const from = drag.current!
-        const s = snap(p, undefined, (w) => eq(w.a, from, 1e-4) || eq(w.b, from, 1e-4))
+        const s = snap(p, undefined, (w) => w.levelId === levelId && (eq(w.a, from, 1e-4) || eq(w.b, from, 1e-4)))
         if (eq(s.point, from)) return
-        st.updateGesture((h) => moveJoint(h, from, s.point))
+        st.updateGesture((h) => moveJoint(h, levelId, from, s.point))
         useDrag.setState({ drag: { ...drag, current: s.point } })
       } else if (t.kind === 'wall') {
         const w0 = h0.walls.find((w) => w.id === t.id)
@@ -122,13 +154,23 @@ export function ToolLayer() {
         const d = st.snap && !shift.current ? snapToGrid(raw, st.gridSize) : raw
         const a = { x: w0.a.x + d.x, y: w0.a.y + d.y }
         const b = { x: w0.b.x + d.x, y: w0.b.y + d.y }
-        st.updateGesture(() => moveJoint(moveJoint(h0, w0.a, a), w0.b, b))
+        st.updateGesture(() => moveJoint(moveJoint(h0, levelId, w0.a, a), levelId, w0.b, b))
       } else if (t.kind === 'radiator') {
         const r0 = h0.radiators.find((r) => r.id === t.id)
-        const hitW = nearestWall(p, st.house.walls, 1.5)
+        const hitW = nearestWall(p, walls, 1.5)
         if (!r0 || !hitW) return
         const place = radiatorPlacement(hitW, r0.width)
         st.updateGesture((h) => ({ ...h, radiators: h.radiators.map((r) => (r.id === t.id ? { ...r, ...place } : r)) }))
+      } else if (t.kind === 'opening') {
+        const o0 = h0.openings.find((o) => o.id === t.id)
+        const hitW = nearestWall(p, walls, 1.0)
+        if (!o0 || !hitW) return
+        const place = openingPlacement(hitW, o0.width, st.house.openings, o0.id)
+        if (!place.valid) return
+        st.updateGesture((h) => ({
+          ...h,
+          openings: h.openings.map((o) => (o.id === t.id ? { ...o, wallId: place.wall.id, offset: place.offset } : o)),
+        }))
       } else if (t.kind === 'heatSource') {
         const q = st.snap && !shift.current ? snapToGrid(p, st.gridSize) : p
         st.updateGesture((h) => ({ ...h, heatSources: h.heatSources.map((s) => (s.id === t.id ? { ...s, position: q } : s)) }))
@@ -159,14 +201,14 @@ export function ToolLayer() {
     }
 
     const click = (raw: Vec2) => {
-      const { tool, chain, rectStart, building, walls } = live.current
+      const { tool, chain, rectStart, building, walls, openings, levelId } = live.current
       const st = useStore.getState()
       if (tool === 'wall') {
         const p = snap(raw, chain[chain.length - 1]).point
         if (!chain.length) return setChain([p])
         const last = chain[chain.length - 1]
         if (dist(last, p) < 0.05) return
-        st.addWalls([makeWall(last, p, building)])
+        st.addWalls([makeWall(levelId, last, p, building)])
         if (chain.length > 1 && eq(p, chain[0], 1e-6)) return setChain([])
         setChain([...chain, p])
       } else if (tool === 'room') {
@@ -176,15 +218,22 @@ export function ToolLayer() {
         const h = Math.abs(p.y - rectStart.y)
         if (w < 0.5 || h < 0.5) return
         const c = [rectStart, { x: p.x, y: rectStart.y }, p, { x: rectStart.x, y: p.y }]
-        st.addWalls(c.map((a, i) => makeWall(a, c[(i + 1) % 4], building)))
+        st.addWalls(c.map((a, i) => makeWall(levelId, a, c[(i + 1) % 4], building)))
         setRectStart(null)
+      } else if (tool === 'window' || tool === 'door') {
+        const hitW = nearestWall(raw, walls, 1.0)
+        if (!hitW) return
+        const proto = makeOpening(tool, hitW.wall.id, 0)
+        const place = openingPlacement(hitW, proto.width, openings)
+        if (!place.valid) return
+        st.addOpening({ ...proto, offset: place.offset })
       } else if (tool === 'radiator') {
         const hitW = nearestWall(raw, walls, 1.0)
         if (!hitW) return
-        const r = makeRadiator({ x: 0, y: 0 }, 0)
+        const r = makeRadiator(levelId, { x: 0, y: 0 }, 0)
         st.addRadiator({ ...r, ...radiatorPlacement(hitW, r.width) })
       } else if (tool === 'heatSource') {
-        st.placeHeatSource(st.snap ? snapToGrid(raw, st.gridSize) : raw)
+        st.placeHeatSource(levelId, st.snap ? snapToGrid(raw, st.gridSize) : raw)
         st.setTool('select')
       }
     }
@@ -212,7 +261,6 @@ export function ToolLayer() {
     const onLeave = () => {
       setCursor(null)
       setGround(null)
-      useToolState.setState({ cursor: null })
     }
 
     el.addEventListener('pointerdown', onDown)
@@ -233,26 +281,31 @@ export function ToolLayer() {
     }
   }, [gl, camera, raycaster])
 
-  const h = displayHeight
+  const h = view.displayHeight
   const t = building.newWallThickness
   const last = chain[chain.length - 1]
 
   return (
-    <group>
+    <group position={[0, view.elevation, 0]}>
       {(tool === 'wall' || tool === 'room') && cursor && <CursorMarker p={cursor.point} kind={cursor.kind} />}
       {tool === 'wall' && last && cursor && <WallGhost a={last} b={cursor.point} height={h} thickness={t} />}
       {tool === 'wall' && chain.length > 1 && <CursorMarker p={chain[0]} kind="start" />}
       {tool === 'room' && rectStart && cursor && <RectGhost a={rectStart} b={cursor.point} height={h} thickness={t} />}
+      {(tool === 'window' || tool === 'door') && ground && (
+        <OpeningGhost kind={tool} p={ground} walls={walls} openings={openings} view={view} />
+      )}
       {tool === 'radiator' && ground && <RadiatorGhost p={ground} walls={walls} />}
-      {tool === 'heatSource' && cursor && <HeatSourceMesh src={{ ...makeHeatSource(cursor.point), id: 'ghost' }} ghost />}
+      {tool === 'heatSource' && cursor && (
+        <HeatSourceMesh src={{ ...makeHeatSource(levelId, cursor.point), id: 'ghost' }} ghost />
+      )}
     </group>
   )
 }
 
-function CursorMarker({ p, kind }: { p: Vec2; kind: SnapResult['kind'] | 'start' }) {
-  const color = kind === 'endpoint' || kind === 'start' ? ACCENT : kind === 'wall' ? WARM : '#4b5563'
+function CursorMarker({ p, kind }: { p: Vec2; kind: SnapResult['kind'] | 'start' | 'invalid' }) {
+  const color = kind === 'endpoint' || kind === 'start' ? ACCENT : kind === 'wall' ? WARM : kind === 'invalid' ? '#dc3c3d' : '#4b5563'
   return (
-    <mesh position={[p.x, 0.01, p.y]} rotation={[-Math.PI / 2, 0, 0]} renderOrder={10}>
+    <mesh position={[p.x, 0.03, p.y]} rotation={[-Math.PI / 2, 0, 0]} renderOrder={10}>
       <ringGeometry args={kind === 'start' ? [0.14, 0.22, 32] : [0.08, 0.14, 32]} />
       <meshBasicMaterial color={color} depthTest={false} transparent />
     </mesh>
@@ -264,12 +317,10 @@ function WallGhost({ a, b, height, thickness }: { a: Vec2; b: Vec2; height: numb
   if (L < 0.01) return null
   const angle = Math.atan2(b.y - a.y, b.x - a.x)
   return (
-    <group>
-      <mesh position={[(a.x + b.x) / 2, height / 2, (a.y + b.y) / 2]} rotation={[0, -angle, 0]} renderOrder={5}>
-        <boxGeometry args={[L + thickness, height, thickness]} />
-        <meshBasicMaterial color={ACCENT} transparent opacity={0.28} depthWrite={false} />
-      </mesh>
-    </group>
+    <mesh position={[(a.x + b.x) / 2, height / 2, (a.y + b.y) / 2]} rotation={[0, -angle, 0]} renderOrder={5}>
+      <boxGeometry args={[L + thickness, height, thickness]} />
+      <meshBasicMaterial color={ACCENT} transparent opacity={0.28} depthWrite={false} />
+    </mesh>
   )
 }
 
@@ -287,6 +338,36 @@ function RectGhost({ a, b, height, thickness }: { a: Vec2; b: Vec2; height: numb
 function RadiatorGhost({ p, walls }: { p: Vec2; walls: Wall[] }) {
   const hit = nearestWall(p, walls, 1.0)
   if (!hit) return <CursorMarker p={p} kind="free" />
-  const r = makeRadiator({ x: 0, y: 0 }, 0)
+  const r = makeRadiator('', { x: 0, y: 0 }, 0)
   return <RadiatorMesh r={{ ...r, id: 'ghost', ...radiatorPlacement(hit, r.width) }} ghost />
+}
+
+function OpeningGhost({
+  kind,
+  p,
+  walls,
+  openings,
+  view,
+}: {
+  kind: OpeningKind
+  p: Vec2
+  walls: Wall[]
+  openings: Opening[]
+  view: { active: boolean; displayHeight: number; level: { height: number } }
+}) {
+  const plan = useStore((s) => s.view === 'plan')
+  const hit = nearestWall(p, walls, 1.0)
+  if (!hit) return <CursorMarker p={p} kind="free" />
+  const proto = makeOpening(kind, hit.wall.id, 0)
+  const place = openingPlacement(hit, proto.width, openings)
+  return (
+    <OpeningMesh
+      opening={{ ...proto, id: 'ghost', offset: place.offset }}
+      wall={hit.wall}
+      view={{ ...view, active: false }}
+      plan={plan}
+      ghost
+      invalid={!place.valid}
+    />
+  )
 }

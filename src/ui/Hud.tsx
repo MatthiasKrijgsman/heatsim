@@ -3,6 +3,7 @@ import { useToolState } from '../editor/ToolLayer'
 import { useSimulation } from '../store/useSimulation'
 import { TEMP_RANGE, tempGradientCSS } from './colors'
 import { Segmented } from './controls'
+import { Plus } from 'lucide-react'
 
 const gradient = tempGradientCSS()
 
@@ -14,6 +15,10 @@ function hintFor(tool: string, chain: number, rectStart: boolean, view: string):
         : 'Click to add the next corner · click the first point to close · Esc or right-click to finish'
     case 'room':
       return rectStart ? 'Click the opposite corner · Esc to cancel' : 'Click the first corner of a rectangular room'
+    case 'window':
+      return 'Hover a wall and click to cut in a window · red means it would overlap another opening'
+    case 'door':
+      return 'Hover a wall and click to add a door · exterior doors lose heat, interior doors connect rooms'
     case 'radiator':
       return 'Hover a wall and click to mount a radiator on that side'
     case 'heatSource':
@@ -63,6 +68,33 @@ export function Hud() {
       <div className="hud hud--coords">
         {cursor ? `x ${cursor.x.toFixed(2)}  y ${cursor.y.toFixed(2)} m` : `${sim.zones.rooms.length} room${sim.zones.rooms.length === 1 ? '' : 's'}`}
       </div>
+      <FloorPicker />
     </>
+  )
+}
+
+/** Floor switcher. In 3D the active floor and everything below it is shown. */
+function FloorPicker() {
+  const levels = useStore((s) => s.house.levels)
+  const activeId = useStore((s) => s.activeLevelId)
+  const setActive = useStore((s) => s.setActiveLevel)
+  const addLevel = useStore((s) => s.addLevel)
+  const sim = useSimulation()
+  return (
+    <div className="hud hud--floors">
+      <div className="hud__title">Floors</div>
+      {[...levels].reverse().map((l) => {
+        const rooms = sim.zones.rooms.filter((r) => r.levelId === l.id).length
+        return (
+          <button key={l.id} className={`floor-btn ${l.id === activeId ? 'is-active' : ''}`} onClick={() => setActive(l.id)}>
+            <span className="floor-btn__name">{l.name}</span>
+            <span className="floor-btn__meta">{rooms}</span>
+          </button>
+        )
+      })}
+      <button className="floor-btn floor-btn--add" onClick={() => addLevel(true)} data-tip="Add a floor on top (copies walls and windows)">
+        <Plus size={12} /> Add floor
+      </button>
+    </div>
   )
 }

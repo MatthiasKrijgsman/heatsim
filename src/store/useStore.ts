@@ -1,9 +1,21 @@
 import { create } from 'zustand'
-import type { BuildingSettings, HeatSource, House, Radiator, RoomTag, Selection, SimulationSettings, Vec2, Wall } from '../model/types'
-import { emptyHouse, makeHeatSource, sampleHouse } from '../model/defaults'
+import type {
+  BuildingSettings,
+  HeatSource,
+  House,
+  Level,
+  Opening,
+  Radiator,
+  RoomTag,
+  Selection,
+  SimulationSettings,
+  Vec2,
+  Wall,
+} from '../model/types'
+import { DEFAULT_LEVEL_HEIGHT, emptyHouse, makeHeatSource, makeLevel, sampleHouse } from '../model/defaults'
 import { eq, uid } from '../model/geometry'
 
-export type Tool = 'select' | 'wall' | 'room' | 'radiator' | 'heatSource'
+export type Tool = 'select' | 'wall' | 'room' | 'window' | 'door' | 'radiator' | 'heatSource'
 export type ViewMode = '3d' | 'plan'
 export type Scenario = 'on' | 'off'
 export type PanelTab = 'inspector' | 'building' | 'simulation'
@@ -20,6 +32,7 @@ interface State {
 
   tool: Tool
   view: ViewMode
+  activeLevelId: string
   selection: Selection | null
   hover: Selection | null
   panelTab: PanelTab
@@ -44,6 +57,7 @@ interface Actions {
 
   setTool: (tool: Tool) => void
   setView: (view: ViewMode) => void
+  setActiveLevel: (id: string) => void
   select: (sel: Selection | null) => void
   setHover: (sel: Selection | null) => void
   setPanelTab: (tab: PanelTab) => void
@@ -55,16 +69,21 @@ interface Actions {
   setPlaying: (p: boolean) => void
   setDockOpen: (o: boolean) => void
 
+  addLevel: (copyWalls: boolean) => void
+  updateLevel: (id: string, patch: Partial<Level>) => void
+  deleteLevel: (id: string) => void
   addWalls: (walls: Wall[]) => void
   updateWall: (id: string, patch: Partial<Wall>) => void
-  updateWalls: (patch: Partial<Wall>) => void
+  updateWalls: (levelId: string, patch: Partial<Wall>) => void
+  addOpening: (o: Opening) => void
+  updateOpening: (id: string, patch: Partial<Opening>) => void
   addRadiator: (r: Radiator) => void
   updateRadiator: (id: string, patch: Partial<Radiator>) => void
-  placeHeatSource: (p: Vec2) => void
+  placeHeatSource: (levelId: string, p: Vec2) => void
   updateHeatSource: (id: string, patch: Partial<HeatSource>) => void
   updateBuilding: (patch: Partial<BuildingSettings>) => void
   updateSimulation: (patch: Partial<SimulationSettings>) => void
-  upsertRoomTag: (tag: Partial<RoomTag> & { position: Vec2 }, tagId?: string) => void
+  upsertRoomTag: (tag: Partial<RoomTag> & { position: Vec2; levelId: string }, tagId?: string) => void
   deleteSelection: () => void
   rename: (name: string) => void
   loadHouse: (h: House) => void
@@ -76,8 +95,8 @@ function loadInitial(): House {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
     if (raw) {
-      const h = JSON.parse(raw) as House
-      if (h && h.version === 1 && Array.isArray(h.walls)) return normalize(h)
+      const h = JSON.parse(raw)
+      if (h && Array.isArray(h.walls)) return normalize(h)
     }
   } catch {
     /* ignore corrupt storage */
@@ -85,25 +104,45 @@ function loadInitial(): House {
   return sampleHouse()
 }
 
-/** Fill in fields that older saves may lack. */
-export function normalize(h: House): House {
+type AnyHouse = Partial<House> & { version?: number; building?: Partial<BuildingSettings> & { wallHeight?: number } }
+
+/** Bring older saves up to the current model (v1 had a single storey and no openings). */
+export function normalize(input: AnyHouse): House {
   const base = emptyHouse()
+  let levels = input.levels?.length ? input.levels : undefined
+  let fallbackLevel = levels?.[0]?.id
+  if (!levels) {
+    const ground = makeLevel('Ground floor', input.building?.wallHeight ?? DEFAULT_LEVEL_HEIGHT)
+    levels = [ground]
+    fallbackLevel = ground.id
+  }
+  const known = new Set(levels.map((l) => l.id))
+  const lvl = (id?: string) => (id && known.has(id) ? id : fallbackLevel!)
+  const { wallHeight: _legacy, ...building } = input.building ?? {}
+  void _legacy
+  const walls = (input.walls ?? []).map((w) => ({ ...w, levelId: lvl(w.levelId) }))
+  const wallIds = new Set(walls.map((w) => w.id))
   return {
     ...base,
-    ...h,
-    building: { ...base.building, ...h.building },
-    simulation: { ...base.simulation, ...h.simulation },
-    heatSources: (h.heatSources ?? []).map((s) => ({ ...makeHeatSource(s.position, s.type), ...s })),
-    roomTags: h.roomTags ?? [],
-    radiators: h.radiators ?? [],
+    name: input.name ?? base.name,
+    version: 2,
+    levels,
+    walls,
+    openings: (input.openings ?? []).filter((o) => wallIds.has(o.wallId)),
+    radiators: (input.radiators ?? []).map((r) => ({ ...r, levelId: lvl(r.levelId) })),
+    heatSources: (input.heatSources ?? []).map((s) => ({ ...makeHeatSource(lvl(s.levelId), s.position, s.type), ...s, levelId: lvl(s.levelId) })),
+    roomTags: (input.roomTags ?? []).map((t) => ({ ...t, levelId: lvl(t.levelId) })),
+    building: { ...base.building, ...building },
+    simulation: { ...base.simulation, ...input.simulation },
   }
 }
 
-/** Move a wall endpoint along with every endpoint that coincides with it. */
-export function moveJoint(h: House, from: Vec2, to: Vec2): House {
+/** Move a wall endpoint along with every endpoint on the same level that coincides with it. */
+export function moveJoint(h: House, levelId: string, from: Vec2, to: Vec2): House {
   return {
     ...h,
     walls: h.walls.map((w) => {
+      if (w.levelId !== levelId) return w
       const a = eq(w.a, from, 1e-4) ? { ...to } : w.a
       const b = eq(w.b, from, 1e-4) ? { ...to } : w.b
       return a === w.a && b === w.b ? w : { ...w, a, b }
@@ -111,14 +150,24 @@ export function moveJoint(h: House, from: Vec2, to: Vec2): House {
   }
 }
 
+/** Remove walls together with the openings cut into them. */
+function withoutWalls(h: House, drop: (w: Wall) => boolean): House {
+  const removed = new Set(h.walls.filter(drop).map((w) => w.id))
+  if (!removed.size) return h
+  return { ...h, walls: h.walls.filter((w) => !removed.has(w.id)), openings: h.openings.filter((o) => !removed.has(o.wallId)) }
+}
+
+const initialHouse = loadInitial()
+
 export const useStore = create<State & Actions>()((set, get) => ({
-  house: loadInitial(),
+  house: initialHouse,
   past: [],
   future: [],
   gestureStart: null,
 
   tool: 'select',
   view: '3d',
+  activeLevelId: initialHouse.levels[initialHouse.levels.length - 1].id,
   selection: null,
   hover: null,
   panelTab: 'simulation',
@@ -149,17 +198,18 @@ export const useStore = create<State & Actions>()((set, get) => ({
     set((s) => {
       const prev = s.past[s.past.length - 1]
       if (!prev) return s
-      return { house: prev, past: s.past.slice(0, -1), future: [s.house, ...s.future], selection: null }
+      return { house: prev, past: s.past.slice(0, -1), future: [s.house, ...s.future], selection: null, ...keepLevel(prev, s.activeLevelId) }
     }),
   redo: () =>
     set((s) => {
       const next = s.future[0]
       if (!next) return s
-      return { house: next, past: [...s.past, s.house], future: s.future.slice(1), selection: null }
+      return { house: next, past: [...s.past, s.house], future: s.future.slice(1), selection: null, ...keepLevel(next, s.activeLevelId) }
     }),
 
   setTool: (tool) => set({ tool, hover: null, ...(tool !== 'select' ? { selection: null } : {}) }),
   setView: (view) => set({ view }),
+  setActiveLevel: (activeLevelId) => set((s) => (s.activeLevelId === activeLevelId ? s : { activeLevelId, selection: null, hover: null })),
   select: (selection) => set(selection ? { selection, panelTab: 'inspector' } : { selection }),
   setHover: (hover) => set({ hover }),
   setPanelTab: (panelTab) => set({ panelTab }),
@@ -171,20 +221,63 @@ export const useStore = create<State & Actions>()((set, get) => ({
   setPlaying: (playing) => set({ playing }),
   setDockOpen: (dockOpen) => set({ dockOpen }),
 
+  addLevel: (copyWalls) => {
+    const h = get().house
+    const top = h.levels[h.levels.length - 1]
+    const level = makeLevel(h.levels.length === 1 ? 'First floor' : `Floor ${h.levels.length}`, top.height)
+    get().commit((h) => {
+      if (!copyWalls) return { ...h, levels: [...h.levels, level] }
+      const idMap = new Map<string, string>()
+      const walls = h.walls
+        .filter((w) => w.levelId === top.id)
+        .map((w) => {
+          const id = uid('w')
+          idMap.set(w.id, id)
+          return { ...w, id, levelId: level.id }
+        })
+      // Windows come along; doors usually don't line up between storeys.
+      const openings = h.openings
+        .filter((o) => idMap.has(o.wallId) && o.kind === 'window')
+        .map((o) => ({ ...o, id: uid('o'), wallId: idMap.get(o.wallId)! }))
+      return { ...h, levels: [...h.levels, level], walls: [...h.walls, ...walls], openings: [...h.openings, ...openings] }
+    })
+    set({ activeLevelId: level.id, selection: null })
+  },
+  updateLevel: (id, patch) => get().commit((h) => ({ ...h, levels: h.levels.map((l) => (l.id === id ? { ...l, ...patch } : l)) })),
+  deleteLevel: (id) => {
+    const h0 = get().house
+    if (h0.levels.length <= 1) return
+    get().commit((h) => {
+      const next = withoutWalls(h, (w) => w.levelId === id)
+      return {
+        ...next,
+        levels: h.levels.filter((l) => l.id !== id),
+        radiators: h.radiators.filter((r) => r.levelId !== id),
+        heatSources: h.heatSources.filter((s) => s.levelId !== id),
+        roomTags: h.roomTags.filter((t) => t.levelId !== id),
+      }
+    })
+    const levels = get().house.levels
+    if (!levels.some((l) => l.id === get().activeLevelId)) set({ activeLevelId: levels[levels.length - 1].id, selection: null })
+  },
   addWalls: (walls) => get().commit((h) => ({ ...h, walls: [...h.walls, ...walls] })),
   updateWall: (id, patch) => get().commit((h) => ({ ...h, walls: h.walls.map((w) => (w.id === id ? { ...w, ...patch } : w)) })),
-  updateWalls: (patch) => get().commit((h) => ({ ...h, walls: h.walls.map((w) => ({ ...w, ...patch })) })),
+  updateWalls: (levelId, patch) =>
+    get().commit((h) => ({ ...h, walls: h.walls.map((w) => (w.levelId === levelId ? { ...w, ...patch } : w)) })),
+  addOpening: (o) => get().commit((h) => ({ ...h, openings: [...h.openings, o] })),
+  updateOpening: (id, patch) =>
+    get().commit((h) => ({ ...h, openings: h.openings.map((o) => (o.id === id ? { ...o, ...patch } : o)) })),
   addRadiator: (r) => get().commit((h) => ({ ...h, radiators: [...h.radiators, r] })),
   updateRadiator: (id, patch) =>
     get().commit((h) => ({ ...h, radiators: h.radiators.map((r) => (r.id === id ? { ...r, ...patch } : r)) })),
-  placeHeatSource: (p) => {
+  placeHeatSource: (levelId, p) => {
     const h = get().house
     if (h.heatSources.length) {
       const id = h.heatSources[0].id
-      get().updateHeatSource(id, { position: p })
-      set({ selection: { kind: 'heatSource', id } })
+      get().updateHeatSource(id, { position: p, levelId })
+      set({ selection: { kind: 'heatSource', id }, panelTab: 'inspector' })
     } else {
-      const src = makeHeatSource(p)
+      const src = makeHeatSource(levelId, p)
       get().commit((h) => ({ ...h, heatSources: [src] }))
       set({ selection: { kind: 'heatSource', id: src.id }, panelTab: 'inspector' })
     }
@@ -207,7 +300,9 @@ export const useStore = create<State & Actions>()((set, get) => ({
     get().commit((h) => {
       switch (sel.kind) {
         case 'wall':
-          return { ...h, walls: h.walls.filter((w) => w.id !== sel.id) }
+          return withoutWalls(h, (w) => w.id === sel.id)
+        case 'opening':
+          return { ...h, openings: h.openings.filter((o) => o.id !== sel.id) }
         case 'radiator':
           return { ...h, radiators: h.radiators.filter((r) => r.id !== sel.id) }
         case 'heatSource':
@@ -219,14 +314,32 @@ export const useStore = create<State & Actions>()((set, get) => ({
     if (sel.kind !== 'room') set({ selection: null })
   },
   rename: (name) => get().commit((h) => ({ ...h, name })),
-  loadHouse: (house) =>
-    set((s) => ({ house: normalize(house), past: [...s.past, s.house].slice(-HISTORY_LIMIT), future: [], selection: null, timeIndex: 0 })),
+  loadHouse: (house) => {
+    const h = normalize(house)
+    set((s) => ({
+      house: h,
+      past: [...s.past, s.house].slice(-HISTORY_LIMIT),
+      future: [],
+      selection: null,
+      timeIndex: 0,
+      activeLevelId: h.levels[h.levels.length - 1].id,
+    }))
+  },
   newHouse: () => {
     get().loadHouse(emptyHouse())
     set({ tool: 'wall' })
   },
   loadSample: () => get().loadHouse(sampleHouse()),
 }))
+
+function keepLevel(h: House, active: string): { activeLevelId?: string } {
+  return h.levels.some((l) => l.id === active) ? {} : { activeLevelId: h.levels[h.levels.length - 1].id }
+}
+
+/** The level being edited (always valid). */
+export function useActiveLevel(): Level {
+  return useStore((s) => s.house.levels.find((l) => l.id === s.activeLevelId) ?? s.house.levels[0])
+}
 
 // Persist the house (debounced).
 let saveTimer: ReturnType<typeof setTimeout> | undefined

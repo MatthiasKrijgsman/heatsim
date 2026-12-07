@@ -8,6 +8,7 @@ import { HeatSources, Radiators, Walls } from './Objects'
 import { OverlayProjector } from './overlay'
 import { ToolLayer } from './ToolLayer'
 import { useDrag } from './drag'
+import { useActiveLevelView, useLevelBelow } from './display'
 
 function useHouseFrame() {
   const walls = useStore((s) => s.house.walls)
@@ -88,6 +89,36 @@ function Cameras() {
   )
 }
 
+/** Plan view: faint footprint of the floor below, to trace walls on top of. */
+function LevelBelowGhost() {
+  const below = useLevelBelow()
+  const walls = useStore((s) => s.house.walls)
+  const plan = useStore((s) => s.view === 'plan')
+  const active = useActiveLevelView()
+  if (!plan || !below) return null
+  return (
+    <group position={[0, active.elevation + 0.03, 0]}>
+      {walls
+        .filter((w) => w.levelId === below.level.id)
+        .map((w) => {
+          const L = Math.hypot(w.b.x - w.a.x, w.b.y - w.a.y)
+          const angle = Math.atan2(w.b.y - w.a.y, w.b.x - w.a.x)
+          return (
+            <mesh
+              key={w.id}
+              position={[(w.a.x + w.b.x) / 2, 0, (w.a.y + w.b.y) / 2]}
+              rotation={[-Math.PI / 2, 0, -angle]}
+              renderOrder={2}
+            >
+              <planeGeometry args={[L + w.thickness, w.thickness]} />
+              <meshBasicMaterial color="#6b7280" transparent opacity={0.2} depthWrite={false} depthTest={false} />
+            </mesh>
+          )
+        })}
+    </group>
+  )
+}
+
 export function Scene() {
   const gridSize = useStore((s) => s.gridSize)
   const tool = useStore((s) => s.tool)
@@ -133,6 +164,7 @@ export function Scene() {
         position={[0, -0.001, 0]}
       />
       <Floors />
+      <LevelBelowGhost />
       <Walls />
       <Radiators />
       <HeatSources />

@@ -3,15 +3,32 @@ import * as THREE from 'three'
 import type { ThreeEvent } from '@react-three/fiber'
 import { useStore } from '../store/useStore'
 import { useSimulation, useTimeIndex } from '../store/useSimulation'
+import type { GridDims } from '../sim/zones'
 import { tempRGB } from '../ui/colors'
+import { useLevelViews, type LevelView } from './display'
+
+/** Temperature-coloured floors for every visible level. */
+export function Floors() {
+  const views = useLevelViews()
+  const sim = useSimulation()
+  const grid = sim.zones.grid
+  if (!grid) return null
+  return (
+    <group>
+      {views.map((v) => {
+        const zone = sim.zones.levels[v.level.id]
+        return zone ? <LevelFloor key={v.level.id} view={v} grid={grid} zone={zone} /> : null
+      })}
+    </group>
+  )
+}
 
 /**
  * One textured quad covering the zone grid; each texel is coloured by the
  * temperature of the room it belongs to at the current playback time.
  */
-export function Floors() {
+function LevelFloor({ view, grid, zone }: { view: LevelView; grid: GridDims; zone: Int32Array }) {
   const sim = useSimulation()
-  const grid = sim.zones.grid
   const scenario = useStore((s) => s.scenario)
   const tool = useStore((s) => s.tool)
   const selection = useStore((s) => s.selection)
@@ -19,7 +36,6 @@ export function Floors() {
   const t = useTimeIndex()
 
   const texture = useMemo(() => {
-    if (!grid) return null
     const tex = new THREE.DataTexture(new Uint8Array(grid.nx * grid.ny * 4), grid.nx, grid.ny, THREE.RGBAFormat)
     tex.magFilter = THREE.LinearFilter
     tex.minFilter = THREE.LinearFilter
@@ -28,7 +44,6 @@ export function Floors() {
   }, [grid])
 
   const geometry = useMemo(() => {
-    if (!grid) return null
     const x0 = grid.x0, z0 = grid.y0
     const x1 = x0 + grid.nx * grid.cell, z1 = z0 + grid.ny * grid.cell
     const g = new THREE.BufferGeometry()
@@ -39,59 +54,59 @@ export function Floors() {
     return g
   }, [grid])
 
-  useEffect(() => () => texture?.dispose(), [texture])
-  useEffect(() => () => geometry?.dispose(), [geometry])
+  useEffect(() => () => texture.dispose(), [texture])
+  useEffect(() => () => geometry.dispose(), [geometry])
 
   const result = scenario === 'on' ? sim.on : sim.off
   const selectedRoom = selection?.kind === 'room' ? sim.zones.rooms.find((r) => r.key === selection.id)?.index ?? -1 : -1
 
   useEffect(() => {
-    if (!grid || !texture) return
     const data = texture.image.data as Uint8Array
     const rooms = sim.zones.rooms
-    const colors = rooms.map((r, i) => {
-      const temp = result ? result.rooms[i][t] : r.setpoint
-      const c = tempRGB(temp, r.setpoint)
-      if (i === selectedRoom) return [c[0] * 0.85 + 37 * 0.15, c[1] * 0.85 + 125 * 0.15, c[2] * 0.85 + 224 * 0.15]
+    const colors = new Map<number, [number, number, number]>()
+    const colorOf = (v: number) => {
+      let c = colors.get(v)
+      if (!c) {
+        const i = v - 1
+        const r = rooms[i]
+        const temp = result ? result.rooms[i][t] : r.setpoint
+        c = tempRGB(temp, r.setpoint)
+        if (i === selectedRoom) c = [c[0] * 0.85 + 37 * 0.15, c[1] * 0.85 + 125 * 0.15, c[2] * 0.85 + 224 * 0.15]
+        colors.set(v, c)
+      }
       return c
-    })
-    const z = grid.zone
-    for (let k = 0; k < z.length; k++) {
-      const v = z[k]
+    }
+    const nx = grid.nx
+    for (let k = 0; k < zone.length; k++) {
+      const v = zone[k]
       const o = k * 4
       if (v >= 1) {
-        const c = colors[v - 1]
+        const c = colorOf(v)
         data[o] = c[0]
         data[o + 1] = c[1]
         data[o + 2] = c[2]
         data[o + 3] = 255
-      } else {
-        data[o + 3] = 0
+        continue
       }
-    }
-    // Non-room cells borrow a neighbouring room colour so linear filtering doesn't darken edges.
-    const nx = grid.nx
-    for (let k = 0; k < z.length; k++) {
-      if (z[k] >= 1) continue
+      data[o + 3] = 0
+      // Non-room cells borrow a neighbouring room colour so linear filtering doesn't darken edges.
       const i = k % nx
-      const n = i > 0 && z[k - 1] >= 1 ? z[k - 1] : i < nx - 1 && z[k + 1] >= 1 ? z[k + 1] : z[k - nx] >= 1 ? z[k - nx] : z[k + nx] >= 1 ? z[k + nx] : 0
+      const n = i > 0 && zone[k - 1] >= 1 ? zone[k - 1] : i < nx - 1 && zone[k + 1] >= 1 ? zone[k + 1] : zone[k - nx] >= 1 ? zone[k - nx] : zone[k + nx] >= 1 ? zone[k + nx] : 0
       if (n >= 1) {
-        const c = colors[n - 1]
-        data[k * 4] = c[0]
-        data[k * 4 + 1] = c[1]
-        data[k * 4 + 2] = c[2]
+        const c = colorOf(n)
+        data[o] = c[0]
+        data[o + 1] = c[1]
+        data[o + 2] = c[2]
       }
     }
     texture.needsUpdate = true
-  }, [grid, texture, result, t, sim.zones.rooms, selectedRoom])
-
-  if (!grid || !geometry || !texture) return null
+  }, [grid, zone, texture, result, t, sim.zones.rooms, selectedRoom])
 
   const onClick = (e: ThreeEvent<MouseEvent>) => {
-    if (tool !== 'select' || e.delta > 4) return
+    if (!view.active || tool !== 'select' || e.delta > 4) return
     const i = Math.floor((e.point.x - grid.x0) / grid.cell)
     const j = Math.floor((e.point.z - grid.y0) / grid.cell)
-    const z = grid.zone[j * grid.nx + i]
+    const z = zone[j * grid.nx + i]
     if (z >= 1) {
       e.stopPropagation()
       select({ kind: 'room', id: sim.zones.rooms[z - 1].key })
@@ -99,7 +114,7 @@ export function Floors() {
   }
 
   return (
-    <mesh geometry={geometry} position={[0, 0.015, 0]} onClick={onClick} renderOrder={1}>
+    <mesh geometry={geometry} position={[0, view.elevation + 0.015, 0]} onClick={view.active ? onClick : undefined} renderOrder={1}>
       <meshBasicMaterial
         map={texture}
         alphaTest={0.5}

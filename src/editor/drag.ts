@@ -5,6 +5,7 @@ import { useStore } from '../store/useStore'
 export type DragTarget =
   | { kind: 'wall'; id: string }
   | { kind: 'radiator'; id: string }
+  | { kind: 'opening'; id: string }
   | { kind: 'heatSource'; id: string }
   | { kind: 'joint'; id: string; from: Vec2 }
 

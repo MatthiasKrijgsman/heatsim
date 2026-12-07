@@ -4,16 +4,20 @@ import type { Room, ZoneModel } from './zones'
 
 /**
  * Lumped-capacitance (RC) thermal network: one node per room, coupled to the
- * outside air (walls, roof, ventilation), the ground (floor) and neighbouring
- * rooms (interior walls). Integrated with explicit Euler steps.
+ * outside air (walls, windows, doors, roof, overhanging floors, ventilation),
+ * the ground (ground floors) and neighbouring rooms (interior walls and doors,
+ * ceilings/floors between storeys). Integrated with explicit Euler steps.
  */
 
 export interface RoomLoss {
   walls: number
+  windows: number
+  doors: number
   roof: number
   floor: number
   ventilation: number
-  /** W to neighbouring rooms (positive = leaving) at steady state, always ~0 at uniform temps */
+  /** W to neighbouring rooms kept at different setpoints (negative = net gain) */
+  neighbors: number
   total: number
   /** W/K to outside air + ground */
   ua: number
@@ -90,11 +94,12 @@ function buildNetwork(house: House, rooms: Room[]): Network {
   const links: Network['links'] = []
   rooms.forEach((r, i) => {
     C[i] = b.thermalMass * 1000 * r.area + r.volume * AIR_WH_PER_M3K * 3600
-    const walls = r.exterior.reduce((s, c) => s + c.area * c.uValue, 0)
-    Hout[i] = walls + b.roofU * r.area + AIR_WH_PER_M3K * b.airChanges * r.volume
-    Hground[i] = b.floorU * r.area
+    const envelope = r.exterior.reduce((s, c) => s + c.area * c.uValue, 0)
+    Hout[i] =
+      envelope + b.roofU * r.roofArea + b.floorU * r.exposedFloorArea + AIR_WH_PER_M3K * b.airChanges * r.volume
+    Hground[i] = b.floorU * r.groundArea
     gains[i] = b.internalGains * r.area
-    for (const nb of r.neighbors) if (nb.room > i) links.push({ a: i, b: nb.room, ua: nb.ua })
+    for (const nb of r.neighbors) if (nb.room > i && nb.ua > 0) links.push({ a: i, b: nb.room, ua: nb.ua })
   })
   return { rooms, C, Hout, Hground, gains, links }
 }
@@ -254,44 +259,53 @@ function steadyLosses(house: House, net: Network): { losses: RoomLoss[]; totals:
   const radById = new Map(house.radiators.map((r) => [r.id, r]))
   const losses = net.rooms.map((r, i) => {
     const dT = r.setpoint - s.outsideMean
-    const wallsUA = r.exterior.reduce((a, c) => a + c.area * c.uValue, 0)
-    const walls = wallsUA * dT
-    const roof = b.roofU * r.area * dT
+    const ua = (kind: string) => r.exterior.reduce((a, c) => (c.kind === kind ? a + c.area * c.uValue : a), 0)
+    const walls = ua('wall') * dT
+    const windows = ua('window') * dT
+    const doors = ua('door') * dT
+    const roof = b.roofU * r.roofArea * dT
     const vent = AIR_WH_PER_M3K * b.airChanges * r.volume * dT
-    const floor = net.Hground[i] * (r.setpoint - s.groundTemp)
+    const floor = net.Hground[i] * (r.setpoint - s.groundTemp) + b.floorU * r.exposedFloorArea * dT
+    const neighbors = r.neighbors.reduce((a, nb) => a + Math.max(0, nb.ua) * (r.setpoint - net.rooms[nb.room].setpoint), 0)
     const radiatorCapacity = src
       ? r.radiatorIds.reduce((a, id) => a + radiatorOutput(radById.get(id)!, flow, src.systemDeltaT, r.setpoint), 0)
       : 0
     return {
       walls,
+      windows,
+      doors,
       roof,
       floor,
       ventilation: vent,
-      total: walls + roof + floor + vent,
+      neighbors,
+      total: walls + windows + doors + roof + floor + vent + Math.max(0, neighbors),
       ua: net.Hout[i] + net.Hground[i],
       radiatorCapacity,
     }
   })
   const totals = losses.reduce(
-    (a, l) => ({
-      walls: a.walls + l.walls,
-      roof: a.roof + l.roof,
-      floor: a.floor + l.floor,
-      ventilation: a.ventilation + l.ventilation,
-      total: a.total + l.total,
-      ua: a.ua + l.ua,
-      radiatorCapacity: a.radiatorCapacity + l.radiatorCapacity,
-    }),
-    { walls: 0, roof: 0, floor: 0, ventilation: 0, total: 0, ua: 0, radiatorCapacity: 0 },
+    (a, l) => {
+      const out = { ...a }
+      for (const k of Object.keys(a) as (keyof RoomLoss)[]) out[k] = a[k] + l[k]
+      return out
+    },
+    emptyLoss(),
   )
+  // Transfers between rooms cancel out for the house as a whole.
+  totals.total -= losses.reduce((a, l) => a + Math.max(0, l.neighbors), 0)
+  totals.neighbors = 0
   const hlc = net.Hout.reduce((a, h) => a + h, 0)
   return { losses, totals, hlc }
+}
+
+function emptyLoss(): RoomLoss {
+  return { walls: 0, windows: 0, doors: 0, roof: 0, floor: 0, ventilation: 0, neighbors: 0, total: 0, ua: 0, radiatorCapacity: 0 }
 }
 
 export function simulate(house: House, zones: ZoneModel): SimulationResult {
   const warnings: Warning[] = []
   const rooms = zones.rooms
-  const empty: RoomLoss = { walls: 0, roof: 0, floor: 0, ventilation: 0, total: 0, ua: 0, radiatorCapacity: 0 }
+  const empty = emptyLoss()
   if (rooms.length === 0) {
     warnings.push({
       level: 'info',

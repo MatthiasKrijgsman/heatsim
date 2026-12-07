@@ -446,3 +446,40 @@ kbd {
 .legend__item { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .legend__key { width: 14px; height: 0; border-top: 2px solid; }
 .legend__key.is-dashed { border-top-style: dashed; }
+
+/* ---------- floors ---------- */
+.hud--floors { top: 88px; left: 12px; padding: 8px 6px 6px; width: 150px; pointer-events: auto; display: flex; flex-direction: column; gap: 1px; }
+.hud--floors .hud__title { padding: 0 6px; margin-bottom: 4px; }
+.floor-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  border-radius: 5px;
+  padding: 5px 6px;
+  text-align: left;
+  color: var(--text-2);
+  position: relative;
+}
+.floor-btn:hover { background: var(--surface-3); color: var(--text); }
+.floor-btn.is-active { background: var(--text); color: #fff; }
+.floor-btn__name { flex: 1; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.floor-btn__meta { font-size: 10.5px; opacity: 0.6; font-variant-numeric: tabular-nums; }
+.floor-btn--add { color: var(--text-3); margin-top: 2px; font-size: 11.5px; }
+.floor-btn--add[data-tip]:hover::after { top: 50%; left: calc(100% + 8px); transform: translateY(-50%); }
+
+.list__group { font-size: 10.5px; font-weight: 600; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.04em; padding: 6px 6px 2px; }
+.list + .list { margin-top: 4px; }
+
+.btn--xs { height: 22px; padding: 0 7px; font-size: 11.5px; display: inline-flex; align-items: center; gap: 4px; position: relative; }
+.btn--xs[data-tip]:hover::after { left: auto; right: 0; transform: none; }
+
+.floor-row { display: flex; align-items: center; gap: 6px; padding: 3px 4px 3px 6px; margin: 0 -6px; border-radius: var(--radius-sm); cursor: pointer; }
+.floor-row:hover { background: var(--surface-2); }
+.floor-row.is-active { background: var(--accent-soft); }
+.floor-row__name { flex: 1; min-width: 0; border: 1px solid transparent; background: transparent; border-radius: 5px; padding: 4px 5px; font-weight: 500; outline: none; }
+.floor-row__name:focus { border-color: var(--accent); background: var(--surface); }
+.floor-row__height .field { min-height: 0; }
+.floor-row__height .field__label { display: none; }
+.floor-row__height .field__input { width: 76px; height: 26px; }

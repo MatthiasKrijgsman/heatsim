@@ -1,4 +1,4 @@
-import type { Vec2, Wall } from './types'
+import type { Level, Opening, Vec2, Wall } from './types'
 
 let counter = 0
 export function uid(prefix: string): string {
@@ -139,4 +139,39 @@ export function radiatorPlacement(hit: WallHit, width: number) {
 
 export function formatLength(m: number) {
   return `${m.toFixed(2)} m`
+}
+
+/** Height of a level's floor above the ground floor. */
+export function levelElevation(levels: Level[], levelId: string): number {
+  let z = 0
+  for (const l of levels) {
+    if (l.id === levelId) return z
+    z += l.height
+  }
+  return 0
+}
+
+export function levelIndex(levels: Level[], levelId: string): number {
+  return levels.findIndex((l) => l.id === levelId)
+}
+
+/** Clamp an opening's centre so it stays inside its wall (clear of the wall ends). */
+export function clampOpeningOffset(wall: Wall, width: number, offset: number): number {
+  const L = wallLength(wall)
+  const margin = Math.min(L / 2, width / 2 + wall.thickness / 2)
+  return Math.max(margin, Math.min(L - margin, offset))
+}
+
+/** Start/end of an opening along its wall, metres from wall.a, after clamping. */
+export function openingSpan(wall: Wall, o: Opening): { start: number; end: number; center: number } {
+  const L = wallLength(wall)
+  const width = Math.min(o.width, Math.max(0.1, L - wall.thickness))
+  const center = clampOpeningOffset(wall, width, o.offset)
+  return { start: center - width / 2, end: center + width / 2, center }
+}
+
+/** Point on a wall's centre line at `offset` metres from a. */
+export function pointOnWall(wall: Wall, offset: number): Vec2 {
+  const L = wallLength(wall) || 1
+  return { x: wall.a.x + ((wall.b.x - wall.a.x) * offset) / L, y: wall.a.y + ((wall.b.y - wall.a.y) * offset) / L }
 }

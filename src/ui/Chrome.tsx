@@ -1,5 +1,5 @@
 import { useRef } from 'react'
-import { Box, Download, FilePlus2, Flame, Grid2x2, Heater, Home, MousePointer2, PenLine, Redo2, Square, Undo2, Upload } from 'lucide-react'
+import { AppWindow, Box, DoorOpen, Download, FilePlus2, Flame, Grid2x2, Heater, Home, MousePointer2, PenLine, Redo2, Square, Undo2, Upload } from 'lucide-react'
 import { useStore, type Tool } from '../store/useStore'
 import type { House } from '../model/types'
 import { IconButton, Segmented } from './controls'
@@ -8,6 +8,8 @@ export const TOOLS: { id: Tool; label: string; key: string; icon: React.ReactNod
   { id: 'select', label: 'Select & move', key: 'V', icon: <MousePointer2 size={17} /> },
   { id: 'wall', label: 'Draw walls', key: 'W', icon: <PenLine size={17} /> },
   { id: 'room', label: 'Draw room', key: 'R', icon: <Square size={17} /> },
+  { id: 'window', label: 'Place window', key: 'N', icon: <AppWindow size={17} /> },
+  { id: 'door', label: 'Place door', key: 'D', icon: <DoorOpen size={17} /> },
   { id: 'radiator', label: 'Place radiator', key: 'A', icon: <Heater size={17} /> },
   { id: 'heatSource', label: 'Place heat source', key: 'H', icon: <Flame size={17} /> },
 ]
@@ -38,7 +40,7 @@ export function TopBar() {
   const importJSON = async (f: File) => {
     try {
       const h = JSON.parse(await f.text()) as House
-      if (h?.version !== 1 || !Array.isArray(h.walls)) throw new Error('Not a HeatSim file')
+      if (!h || ![1, 2].includes(h.version as number) || !Array.isArray(h.walls)) throw new Error('Not a HeatSim file')
       loadHouse(h)
     } catch (e) {
       alert(`Could not open file: ${(e as Error).message}`)
