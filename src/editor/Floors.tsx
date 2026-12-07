@@ -76,15 +76,32 @@ function LevelFloor({ view, grid, zone }: { view: LevelView; grid: GridDims; zon
       }
       return c
     }
+    // Underfloor heating: pipe stripes, glowing with the loop's current output.
+    const glow = new Map<number, { g: number; stripe: number }>()
+    for (const r of rooms) {
+      if (!r.ufh) continue
+      const out = scenario === 'on' ? (sim.on?.ufh[r.index]?.[t] ?? 0) : 0
+      const cap = Math.max(1, sim.losses[r.index]?.ufhCapacity ?? 1)
+      const stripe = Math.max(2, Math.round(r.ufh.pipeSpacing / 1000 / grid.cell))
+      glow.set(r.index + 1, { g: Math.min(1, out / cap), stripe })
+    }
     const nx = grid.nx
     for (let k = 0; k < zone.length; k++) {
       const v = zone[k]
       const o = k * 4
       if (v >= 1) {
         const c = colorOf(v)
-        data[o] = c[0]
-        data[o + 1] = c[1]
-        data[o + 2] = c[2]
+        const g = glow.get(v)
+        if (g !== undefined && (k % nx) % g.stripe === 0) {
+          const f = 0.18 + 0.5 * g.g
+          data[o] = c[0] * (1 - f) + 244 * f
+          data[o + 1] = c[1] * (1 - f) + 114 * f
+          data[o + 2] = c[2] * (1 - f) + 48 * f
+        } else {
+          data[o] = c[0]
+          data[o + 1] = c[1]
+          data[o + 2] = c[2]
+        }
         data[o + 3] = 255
         continue
       }
@@ -100,7 +117,7 @@ function LevelFloor({ view, grid, zone }: { view: LevelView; grid: GridDims; zon
       }
     }
     texture.needsUpdate = true
-  }, [grid, zone, texture, result, t, sim.zones.rooms, selectedRoom])
+  }, [grid, zone, texture, result, t, sim, scenario, selectedRoom])
 
   const onClick = (e: ThreeEvent<MouseEvent>) => {
     if (!view.active || tool !== 'select' || e.delta > 4) return

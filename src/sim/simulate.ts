@@ -1,5 +1,19 @@
 import type { House } from '../model/types'
-import { AIR_WH_PER_M3K, airConductance, fanPower, flowTemperature, outsideTemperature, radiatorOutput, sourceCapacity, sourceInput } from './physics'
+import {
+  AIR_WH_PER_M3K,
+  airConductance,
+  fanPower,
+  floorSurfaceTemp,
+  flowTemperature,
+  outsideTemperature,
+  radiatorOutput,
+  sourceCapacity,
+  sourceInput,
+  ufhCoefficients,
+  ufhSteadyOutput,
+  ufhWaterTemp,
+  type UfhCoefficients,
+} from './physics'
 import { GLASS_FRACTION, planAzimuth, shadedIrradiance, sunAt, type WindowShade } from './solar'
 import { eavesAlongWall, roofShape } from '../model/roof'
 import type { Boundary } from '../model/types'
@@ -34,6 +48,8 @@ export interface RoomLoss {
   ua: number
   /** radiator capacity at the steady-state flow temperature and setpoint, W */
   radiatorCapacity: number
+  /** underfloor heating capacity at the steady-state flow temperature and setpoint, W */
+  ufhCapacity: number
 }
 
 export interface ScenarioResult {
@@ -56,6 +72,13 @@ export interface ScenarioResult {
   solar: Float32Array
   /** thermostat setpoint over time (schedule applied to the house setpoint) */
   setpoint: Float32Array
+  /** per room index with underfloor heating: heat from the water into the floor, W */
+  ufh: Record<number, Float32Array>
+  /** per room index with underfloor heating: floor surface temperature, °C */
+  floorTemp: Record<number, Float32Array>
+  /** warmest floor surface reached, and in which room (−1 if none) */
+  maxFloorTemp: number
+  maxFloorRoom: number
   solarEnergy: number
   /** ventilation fan electricity over the run, kWh */
   fanEnergy: number
@@ -118,6 +141,8 @@ interface Network {
   links: { a: number; b: number; ua: number }[]
   /** windows that can let sun in */
   windows: { id: string; room: number; aperture: number; facing: number; shade: WindowShade }[]
+  /** underfloor heating loops: one screed node per room */
+  ufh: { room: number; c: UfhCoefficients }[]
   fan: number
 }
 
@@ -198,10 +223,11 @@ function buildNetwork(house: House, rooms: Room[]): Network {
     for (const nb of r.neighbors) if (nb.room > i && nb.ua > 0) links.push({ a: i, b: nb.room, ua: nb.ua })
   })
   const fan = fanPower(b, rooms.reduce((a, r) => a + r.volume, 0))
-  return { rooms, C, Hout, Hground, Hneighbour, Hunheated, parts, gains, links, windows, fan }
+  const ufh = rooms.flatMap((r, i) => (r.ufh ? [{ room: i, c: ufhCoefficients(r.ufh, r.area) }] : []))
+  return { rooms, C, Hout, Hground, Hneighbour, Hunheated, parts, gains, links, windows, ufh, fan }
 }
 
-function runScenario(house: House, net: Network, heating: boolean): ScenarioResult {
+function runScenario(house: House, net: Network, heating: boolean, losses: RoomLoss[]): ScenarioResult {
   const s = house.simulation
   const src = house.heatSources[0]
   const radiators = house.radiators
@@ -215,8 +241,10 @@ function runScenario(house: House, net: Network, heating: boolean): ScenarioResu
   for (let i = 0; i < n; i++) {
     let h = net.Hout[i] + net.Hground[i] + net.Hneighbour[i] + net.Hunheated[i]
     for (const l of net.links) if (l.a === i || l.b === i) h += l.ua
+    for (const u of net.ufh) if (u.room === i) h += u.c.kRoom
     minTau = Math.min(minTau, net.C[i] / Math.max(h, 1e-6))
   }
+  for (const u of net.ufh) minTau = Math.min(minTau, u.c.capacity / (u.c.kWater + u.c.kRoom))
   const dt = Math.max(5, Math.min(60, minTau * 0.2))
 
   const totalSeconds = s.durationHours * 3600
@@ -230,6 +258,22 @@ function runScenario(house: House, net: Network, heating: boolean): ScenarioResu
   const flowS = new Float32Array(samples)
   const solarS = new Float32Array(samples)
   const setpointS = new Float32Array(samples)
+  const ufhS: Record<number, Float32Array> = {}
+  const floorS: Record<number, Float32Array> = {}
+  for (const u of net.ufh) {
+    ufhS[u.room] = new Float32Array(samples)
+    floorS[u.room] = new Float32Array(samples)
+  }
+  // Screed starts where it would sit while carrying its share of the room's steady heat loss.
+  const Ts = new Float64Array(net.ufh.length)
+  net.ufh.forEach((u, k) => {
+    const l = losses[u.room]
+    const share = l.ufhCapacity + l.radiatorCapacity > 0 ? l.ufhCapacity / (l.ufhCapacity + l.radiatorCapacity) : 0
+    Ts[k] = net.rooms[u.room].setpoint + Math.min(l.total * share, l.ufhCapacity) / u.c.kRoom
+  })
+  const ufhOut = new Float64Array(net.ufh.length)
+  let maxFloorTemp = -Infinity
+  let maxFloorRoom = -1
   const sched = s.schedule
   const spNow = new Float64Array(n)
   const solarRoom = new Float64Array(n) // J
@@ -284,7 +328,7 @@ function runScenario(house: House, net: Network, heating: boolean): ScenarioResu
     // Heating: TRVs throttle each radiator proportionally around the room setpoint.
     let delivered = 0
     let flow = 0
-    if (heating && src && activeRads.length) {
+    if (heating && src && (activeRads.length || net.ufh.length)) {
       flow = flowTemperature(src, tOut, s.setpoint)
       let demand = 0
       activeRads.forEach((r, k) => {
@@ -294,6 +338,13 @@ function runScenario(house: House, net: Network, heating: boolean): ScenarioResu
         radOut[k] = radiatorOutput(r, flow, src.systemDeltaT, T[i]) * valve
         demand += radOut[k]
       })
+      // Underfloor loops: a room thermostat opens the loop; water warms the screed.
+      const tw = ufhWaterTemp(src, flow)
+      net.ufh.forEach((u, k) => {
+        const valve = Math.max(0, Math.min(1, (spNow[u.room] + 0.5 - T[u.room]) / 1.0))
+        ufhOut[k] = Math.max(0, u.c.kWater * (tw - Ts[k])) * valve
+        demand += ufhOut[k]
+      })
       const cap = sourceCapacity(src, tOut)
       const f = demand > cap ? cap / demand : 1
       activeRads.forEach((r, k) => {
@@ -301,12 +352,17 @@ function runScenario(house: House, net: Network, heating: boolean): ScenarioResu
         Q[radRoom.get(r.id)!] += radOut[k]
         delivered += radOut[k]
       })
+      for (let k = 0; k < ufhOut.length; k++) {
+        ufhOut[k] *= f
+        delivered += ufhOut[k]
+      }
       const { input } = sourceInput(src, delivered, flow, tOut)
       energyDelivered += delivered * dt
       energyInput += input * dt
       lastInput = input
     } else {
       radOut.fill(0)
+      ufhOut.fill(0)
       lastInput = 0
     }
     lastHeat = delivered
@@ -330,6 +386,10 @@ function runScenario(house: House, net: Network, heating: boolean): ScenarioResu
       flowS[sample] = lastFlow
       solarS[sample] = solar
       setpointS[sample] = s.setpoint - drop
+      net.ufh.forEach((u, k) => {
+        ufhS[u.room][sample] = ufhOut[k]
+        floorS[u.room][sample] = floorSurfaceTemp(u.c, Ts[k], T[u.room])
+      })
       activeRads.forEach((r, k) => (radS[r.id][sample] = radOut[k]))
       if (sample > 0) {
         if (deficit > 1) hoursUnder += SAMPLE_SECONDS / 3600
@@ -353,6 +413,17 @@ function runScenario(house: House, net: Network, heating: boolean): ScenarioResu
       Q[l.a] -= q
       Q[l.b] += q
     }
+    // Screed: gains from the water, gives heat to the room.
+    net.ufh.forEach((u, k) => {
+      const toRoom = u.c.kRoom * (Ts[k] - T[u.room])
+      Q[u.room] += toRoom
+      Ts[k] += ((ufhOut[k] - toRoom) * dt) / u.c.capacity
+      const surface = floorSurfaceTemp(u.c, Ts[k], T[u.room])
+      if (surface > maxFloorTemp) {
+        maxFloorTemp = surface
+        maxFloorRoom = u.room
+      }
+    })
     for (let i = 0; i < n; i++) {
       T[i] += (Q[i] * dt) / net.C[i]
       if (T[i] < minTemp) minTemp = T[i]
@@ -384,6 +455,10 @@ function runScenario(house: House, net: Network, heating: boolean): ScenarioResu
     radiators: radS,
     solar: solarS,
     setpoint: setpointS,
+    ufh: ufhS,
+    floorTemp: floorS,
+    maxFloorTemp,
+    maxFloorRoom,
     solarEnergy: kwh(solarEnergy),
     fanEnergy: fanKwh,
     maxTemp,
@@ -428,6 +503,8 @@ function steadyLosses(house: House, net: Network): { losses: RoomLoss[]; totals:
     const radiatorCapacity = src
       ? r.radiatorIds.reduce((a, id) => a + radiatorOutput(radById.get(id)!, flow, src.systemDeltaT, r.setpoint), 0)
       : 0
+    const u = net.ufh.find((x) => x.room === i)
+    const ufhCapacity = src && u ? ufhSteadyOutput(u.c, ufhWaterTemp(src, flow), r.setpoint) : 0
     return {
       walls,
       windows,
@@ -442,6 +519,7 @@ function steadyLosses(house: House, net: Network): { losses: RoomLoss[]; totals:
       total: walls + windows + doors + roof + floor + adjacent + (air.infiltration + air.ventilation) * dT + Math.max(0, neighbors),
       ua: net.Hout[i] + net.Hground[i] + net.Hneighbour[i] + net.Hunheated[i],
       radiatorCapacity,
+      ufhCapacity,
     }
   })
   const totals = losses.reduce(
@@ -460,7 +538,7 @@ function steadyLosses(house: House, net: Network): { losses: RoomLoss[]; totals:
 }
 
 function emptyLoss(): RoomLoss {
-  return { walls: 0, windows: 0, doors: 0, roof: 0, floor: 0, adjacent: 0, infiltration: 0, ventilation: 0, recovered: 0, neighbors: 0, total: 0, ua: 0, radiatorCapacity: 0 }
+  return { walls: 0, windows: 0, doors: 0, roof: 0, floor: 0, adjacent: 0, infiltration: 0, ventilation: 0, recovered: 0, neighbors: 0, total: 0, ua: 0, radiatorCapacity: 0, ufhCapacity: 0 }
 }
 
 export function simulate(house: House, zones: ZoneModel): SimulationResult {
@@ -483,22 +561,36 @@ export function simulate(house: House, zones: ZoneModel): SimulationResult {
   const orphaned = house.radiators.filter((r) => !placed.has(r.id)).length
   if (orphaned) warnings.push({ level: 'warn', text: `${orphaned} radiator${orphaned > 1 ? 's are' : ' is'} not inside a closed room.` })
   rooms.forEach((r, i) => {
-    if (!r.radiatorIds.length) warnings.push({ level: 'info', text: `${r.name} has no radiator.` })
-    else if (src && losses[i].radiatorCapacity < losses[i].total * 0.98)
+    const l = losses[i]
+    const capacity = l.radiatorCapacity + l.ufhCapacity
+    const what = r.ufh && r.radiatorIds.length ? 'radiators and underfloor heating' : r.ufh ? 'underfloor heating' : 'radiators'
+    if (!r.radiatorIds.length && !r.ufh) warnings.push({ level: 'info', text: `${r.name} has no radiator or underfloor heating.` })
+    else if (src && capacity < l.total * 0.98)
       warnings.push({
         level: 'warn',
-        text: `${r.name}: radiators deliver ${Math.round(losses[i].radiatorCapacity)} W at this flow temperature, room needs ${Math.round(losses[i].total)} W.`,
+        text: `${r.name}: ${what} deliver ${Math.round(capacity)} W at this flow temperature, room needs ${Math.round(l.total)} W.`,
       })
+    const u = net.ufh.find((x) => x.room === i)
+    if (u && src) {
+      // Floor surface needed if the underfloor loop carries what the radiators don't.
+      const need = Math.max(0, Math.min(l.ufhCapacity, l.total - l.radiatorCapacity))
+      const surface = r.setpoint + need / u.c.area / 10.8
+      const limit = r.setpoint >= 22 ? 33 : 29
+      if (surface > limit)
+        warnings.push({ level: 'warn', text: `${r.name}: floor surface would need ${surface.toFixed(1)} °C, above the ${limit} °C comfort limit.` })
+    }
   })
+  if (src && net.ufh.length && flowTemperature(src, house.simulation.outsideMean, house.simulation.setpoint) > src.ufhMaxFlow + 0.5)
+    warnings.push({ level: 'info', text: `Underfloor loops are mixed down to ${src.ufhMaxFlow} °C while radiators get hotter water.` })
   if (src) {
     const cap = sourceCapacity(src, house.simulation.outsideMean - house.simulation.outsideSwing)
     if (cap < totals.total) warnings.push({ level: 'warn', text: `Heat source capacity (${(cap / 1000).toFixed(1)} kW) is below the heat loss (${(totals.total / 1000).toFixed(1)} kW).` })
     if (house.heatSources.length > 1) warnings.push({ level: 'info', text: 'Only the first heat source is simulated.' })
   }
 
-  const on = runScenario(house, net, true)
+  const on = runScenario(house, net, true, losses)
   const solar = lastSolar
-  const off = runScenario(house, net, false)
+  const off = runScenario(house, net, false, losses)
   if (on.maxTemp > house.simulation.setpoint + 4) {
     const r = rooms[on.maxTempRoom]
     warnings.push({ level: 'info', text: `${r.name} warms up to ${on.maxTemp.toFixed(1)} °C — mostly from sun through its windows.` })

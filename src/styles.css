@@ -501,3 +501,6 @@ kbd {
 .schedule__cell.is-on { background: var(--warm); }
 .schedule__axis { display: flex; justify-content: space-between; font-size: 10px; color: var(--text-3); font-variant-numeric: tabular-nums; margin-top: -2px; }
 .section__header .segmented button { padding: 2px 7px; font-size: 11px; }
+
+.badge { display: inline-block; margin-left: 6px; padding: 0 5px; border-radius: 4px; background: #fdeee6; color: #b4501f; font-size: 9.5px; font-weight: 650; letter-spacing: 0.03em; vertical-align: 1px; }
+.room-label .badge { margin-left: 0; }

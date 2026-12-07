@@ -2,11 +2,12 @@ import { useRef, useState } from 'react'
 import { AlertTriangle, AppWindow, DoorOpen, Flame, Heater, Info, Layers, PenLine, Plus, Trash2 } from 'lucide-react'
 import { useActiveLevel, useStore } from '../store/useStore'
 import { useSimulation, useTimeIndex } from '../store/useSimulation'
-import { DOOR_PRESETS, THERMAL_MASS_PRESETS, VENTILATION_PRESETS, WALL_PRESETS, WINDOW_PRESETS } from '../model/defaults'
+import { DEFAULT_UFH, DOOR_PRESETS, FLOOR_COVERINGS, THERMAL_MASS_PRESETS, VENTILATION_PRESETS, WALL_PRESETS, WINDOW_PRESETS } from '../model/defaults'
 import { add, clampOpeningOffset, scale, sub, wallLength } from '../model/geometry'
 import { compassLabel, planAzimuth } from '../sim/solar'
 import { eavesAlongWall, roofShape } from '../model/roof'
-import type { HeatSource, Opening, Radiator, VentilationType, Wall } from '../model/types'
+import type { HeatSource, Opening, Radiator, UnderfloorSettings, VentilationType, Wall } from '../model/types'
+import type { Room } from '../sim/zones'
 import { heatPumpCOP, boilerEfficiency, flowTemperature, radiatorOutput } from '../sim/physics'
 import { NumberField, Section, SelectField, Segmented, TextField } from './controls'
 import { SERIES, SERIES_OTHER, tempCSS } from './colors'
@@ -92,7 +93,10 @@ function Overview() {
                     }}
                   >
                     <span className="swatch" style={{ background: tempCSS(temp, r.setpoint) }} />
-                    <span className="list__main">{r.name}</span>
+                    <span className="list__main">
+                      {r.name}
+                      {r.ufh && <span className="badge">UFH</span>}
+                    </span>
                     <span className="list__meta">{r.area.toFixed(1)} m²</span>
                     <span className="list__value">{temp.toFixed(1)} °C</span>
                   </button>
@@ -319,6 +323,7 @@ function HeatSourceInspector({ src }: { src: HeatSource }) {
   const isHP = src.type === 'heatpump'
   const effNow = isHP ? heatPumpCOP(src, flowNow || flowTemperature(src, outNow, s.setpoint), outNow) : boilerEfficiency(src, flowNow - src.systemDeltaT)
   const patch = (p: Partial<HeatSource>) => update(src.id, p)
+  const hasUfh = sim.zones.rooms.some((r) => r.ufh)
   return (
     <>
       <InspectorHeader icon={<Flame size={15} />} title={isHP ? 'Heat pump' : 'Gas boiler'} onDelete={del} />
@@ -392,6 +397,18 @@ function HeatSourceInspector({ src }: { src: HeatSource }) {
           <NumberField label="At outside temp" value={src.designOutsideTemp} step={1} min={-30} max={10} unit="°C" onChange={(v) => patch({ designOutsideTemp: v })} />
         )}
         <NumberField label="Flow–return ΔT" value={src.systemDeltaT} step={1} min={2} max={25} unit="K" onChange={(v) => patch({ systemDeltaT: v })} />
+        {hasUfh && (
+          <NumberField
+            label="Underfloor max flow"
+            value={src.ufhMaxFlow}
+            step={1}
+            min={25}
+            max={55}
+            unit="°C"
+            hint="Mixing valve: underfloor loops never get water hotter than this, even when radiators run hotter"
+            onChange={(v) => patch({ ufhMaxFlow: v })}
+          />
+        )}
       </Section>
       <Section title="At playhead (heating on)">
         <dl className="kv">
@@ -419,9 +436,16 @@ function RoomInspector({ roomKey }: { roomKey: string }) {
   const i = room.index
   const loss = sim.losses[i]
   const tag = house.roomTags.find((x) => x.id === room.tagId)
-  const save = (p: { name?: string; setpoint?: number | undefined }) =>
+  const save = (p: { name?: string; setpoint?: number | undefined; ufh?: UnderfloorSettings }) =>
     upsert(
-      { levelId: room.levelId, position: tag?.position ?? room.label, name: tag?.name ?? room.name, setpoint: tag?.setpoint, ...p },
+      {
+        levelId: room.levelId,
+        position: tag?.position ?? room.label,
+        name: tag?.name ?? room.name,
+        setpoint: tag?.setpoint,
+        ufh: tag?.ufh,
+        ...p,
+      },
       tag?.id,
     )
   const parts = [
@@ -438,7 +462,7 @@ function RoomInspector({ roomKey }: { roomKey: string }) {
   const levelName = house.levels.find((l) => l.id === room.levelId)?.name
   const total = Math.max(1, loss.total)
   const custom = tag?.setpoint !== undefined
-  const ok = loss.radiatorCapacity >= loss.total * 0.98
+  const ok = loss.radiatorCapacity + loss.ufhCapacity >= loss.total * 0.98
   return (
     <>
       <InspectorHeader icon={<span className="swatch" style={{ background: tempCSS(sim.on?.rooms[i][t] ?? room.setpoint, room.setpoint) }} />} title={room.name} />
@@ -495,15 +519,16 @@ function RoomInspector({ roomKey }: { roomKey: string }) {
           {loss.recovered > 0.5 && ` Heat recovery keeps ${fmtW(loss.recovered)} in.`}
         </p>
       </Section>
+      <UnderfloorSection room={room} tagUfh={tag?.ufh} onChange={(ufh) => save({ ufh })} />
       <Section title="Heating">
         <dl className="kv">
           <dt>Radiators</dt>
           <dd>{room.radiatorIds.length}</dd>
           <dt>Solar gains, average</dt>
           <dd>{fmtW(sim.solarByRoom[i] ?? 0)}</dd>
-          <dt>Radiator capacity</dt>
+          <dt>{room.ufh ? 'Heating capacity' : 'Radiator capacity'}</dt>
           <dd className={ok ? '' : 'text-warn'}>
-            {fmtW(loss.radiatorCapacity)} {ok ? '' : '· undersized'}
+            {fmtW(loss.radiatorCapacity + loss.ufhCapacity)} {ok ? '' : '· undersized'}
           </dd>
           <dt>Now · heating on</dt>
           <dd>{sim.on ? `${sim.on.rooms[i][t].toFixed(1)} °C` : '—'}</dd>
@@ -1179,5 +1204,71 @@ function ScheduleEditor() {
         </>
       )}
     </>
+  )
+}
+
+function UnderfloorSection({ room, tagUfh, onChange }: { room: Room; tagUfh?: UnderfloorSettings; onChange: (u: UnderfloorSettings) => void }) {
+  const sim = useSimulation()
+  const t = useTimeIndex()
+  const src = useStore((s) => s.house.heatSources[0])
+  const u = tagUfh ?? { ...DEFAULT_UFH, enabled: false }
+  const set = (p: Partial<UnderfloorSettings>) => onChange({ ...u, ...p })
+  const loss = sim.losses[room.index]
+  const out = sim.on?.ufh[room.index]?.[t]
+  const floorNow = sim.on?.floorTemp[room.index]?.[t]
+  const covered = room.area * u.coverage
+  return (
+    <Section title="Underfloor heating">
+      <label className="field field--check">
+        <span className="field__label">Underfloor heating</span>
+        <input type="checkbox" checked={u.enabled} onChange={(e) => set({ enabled: e.target.checked })} />
+      </label>
+      {u.enabled && (
+        <>
+          <Segmented
+            size="sm"
+            value={u.system}
+            onChange={(system) => set({ system })}
+            options={[
+              { value: 'wet', label: 'In screed', title: 'Pipes in ~65 mm screed: lots of stored heat, slow to react' },
+              { value: 'dry', label: 'Dry panels', title: 'Low-mass panels under the floor: reacts faster' },
+            ]}
+          />
+          <SelectField
+            label="Pipe spacing"
+            value={u.pipeSpacing}
+            options={[100, 150, 200, 300].map((v) => ({ value: v, label: `${v} mm` }))}
+            onChange={(pipeSpacing) => set({ pipeSpacing })}
+          />
+          <SelectField label="Floor covering" value={u.covering} options={FLOOR_COVERINGS} onChange={(covering) => set({ covering })} />
+          <NumberField
+            label="Coverage"
+            value={u.coverage * 100}
+            step={5}
+            min={10}
+            max={100}
+            unit="%"
+            hint="Share of the floor with pipes (furniture zones and kitchen units are usually left out)"
+            onChange={(v) => set({ coverage: v / 100 })}
+          />
+          <dl className="kv">
+            <dt>Capacity at this flow</dt>
+            <dd>
+              {fmtW(loss?.ufhCapacity ?? 0)} · {covered > 0 ? Math.round((loss?.ufhCapacity ?? 0) / covered) : 0} W/m²
+            </dd>
+            {src && (
+              <>
+                <dt>Loop water</dt>
+                <dd>max {src.ufhMaxFlow} °C</dd>
+              </>
+            )}
+            <dt>Output now</dt>
+            <dd>{out !== undefined ? fmtW(out) : '—'}</dd>
+            <dt>Floor surface now</dt>
+            <dd>{floorNow !== undefined ? `${floorNow.toFixed(1)} °C` : '—'}</dd>
+          </dl>
+        </>
+      )}
+    </Section>
   )
 }

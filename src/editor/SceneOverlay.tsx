@@ -43,6 +43,7 @@ export function SceneOverlay() {
             >
               <span className="room-label__dot" style={{ background: tempCSS(temp, r.setpoint) }} />
               <span className="room-label__name">{r.name}</span>
+              {r.ufh && <span className="badge">UFH</span>}
               <span className="room-label__temp">{temp.toFixed(1)}°</span>
             </button>
           </Anchor>

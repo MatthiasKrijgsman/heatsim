@@ -1,4 +1,4 @@
-import type { Boundary, House, Opening, Vec2 } from '../model/types'
+import type { Boundary, House, Opening, UnderfloorSettings, Vec2 } from '../model/types'
 import { distToSegmentSq, leftNormal, openingSpan, pointOnWall, wallLength } from '../model/geometry'
 import { roofShape } from '../model/roof'
 
@@ -79,6 +79,8 @@ export interface Room {
   gableU: number
   /** rooms on the top floor (their ceiling is the building's roof or the dwelling above) */
   isTop: boolean
+  /** underfloor heating, when enabled for this room */
+  ufh?: UnderfloorSettings
   neighbors: RoomNeighbor[]
   radiatorIds: string[]
 }
@@ -260,6 +262,7 @@ export function detectZones(house: House): ZoneModel {
     room.key = tag.id
     room.name = tag.name
     if (tag.setpoint !== undefined) room.setpoint = tag.setpoint
+    if (tag.ufh?.enabled) room.ufh = tag.ufh
   }
   let unnamed = 0
   for (const room of rooms) if (!room.tagId) room.name = `Room ${++unnamed}`

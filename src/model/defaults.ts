@@ -8,6 +8,8 @@ import type {
   OpeningKind,
   Radiator,
   SimulationSettings,
+  FloorCovering,
+  UnderfloorSettings,
   Vec2,
   Wall,
 } from './types'
@@ -83,6 +85,14 @@ export const DOOR_PRESETS: { label: string; uValue: number }[] = [
   { label: 'Passive house door', uValue: 0.8 },
 ]
 
+export const DEFAULT_UFH: UnderfloorSettings = { enabled: true, pipeSpacing: 150, covering: 'tile', coverage: 0.9, system: 'wet' }
+
+export const FLOOR_COVERINGS: { value: FloorCovering; label: string; resistance: number }[] = [
+  { value: 'tile', label: 'Tile / stone', resistance: 0.02 },
+  { value: 'wood', label: 'Wood / laminate', resistance: 0.08 },
+  { value: 'carpet', label: 'Carpet', resistance: 0.15 },
+]
+
 export const THERMAL_MASS_PRESETS: { label: string; value: number }[] = [
   { label: 'Very light', value: 80 },
   { label: 'Light', value: 110 },
@@ -133,6 +143,7 @@ export function makeHeatSource(levelId: string, position: Vec2, type: HeatSource
     systemDeltaT: type === 'heatpump' ? 5 : 15,
     carnotEfficiency: 0.5,
     boilerEfficiency: 0.88,
+    ufhMaxFlow: 40,
   }
 }
 
@@ -194,7 +205,6 @@ export function sampleHouse(): House {
     { ...makeRadiator(ground.id, p(1.8, inset), 0), width: 1.6, ratedOutput: 2400 },
     { ...makeRadiator(ground.id, p(inset, 4), Math.PI / 2), width: 1.4, ratedOutput: 2200 },
     { ...makeRadiator(ground.id, p(8, inset), 0), width: 1.2, ratedOutput: 1800 },
-    { ...makeRadiator(ground.id, p(10 - inset, 7.2), Math.PI / 2), width: 1.0, ratedOutput: 1500 },
     { ...makeRadiator(first.id, p(2.5, inset), 0), width: 1.6, ratedOutput: 2600 },
     { ...makeRadiator(first.id, p(7.5, inset), 0), width: 1.0, ratedOutput: 1400 },
     { ...makeRadiator(first.id, p(10 - inset, 7.2), Math.PI / 2), width: 1.0, height: 0.9, ratedOutput: 2700 },
@@ -210,10 +220,10 @@ export function sampleHouse(): House {
     roomTags: [
       { id: uid('t'), levelId: ground.id, position: p(3, 4), name: 'Living room' },
       { id: uid('t'), levelId: ground.id, position: p(8, 2.25), name: 'Study' },
-      { id: uid('t'), levelId: ground.id, position: p(8, 6.25), name: 'Kitchen' },
+      { id: uid('t'), levelId: ground.id, position: p(8, 6.25), name: 'Kitchen', ufh: { ...DEFAULT_UFH } },
       { id: uid('t'), levelId: first.id, position: p(2.5, 4), name: 'Main bedroom', setpoint: 18 },
       { id: uid('t'), levelId: first.id, position: p(7.5, 2.25), name: 'Bedroom', setpoint: 18 },
-      { id: uid('t'), levelId: first.id, position: p(7.5, 6.25), name: 'Bathroom', setpoint: 22 },
+      { id: uid('t'), levelId: first.id, position: p(7.5, 6.25), name: 'Bathroom', setpoint: 22, ufh: { ...DEFAULT_UFH, pipeSpacing: 100 } },
     ],
     building,
     // North points down in plan view, so the large living-room windows face south.

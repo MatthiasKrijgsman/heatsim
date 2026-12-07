@@ -1,4 +1,5 @@
-import type { BuildingSettings, HeatSource, Radiator } from '../model/types'
+import type { BuildingSettings, HeatSource, Radiator, UnderfloorSettings } from '../model/types'
+import { FLOOR_COVERINGS } from '../model/defaults'
 
 /** Volumetric heat capacity of air in Wh/(m³·K). */
 export const AIR_WH_PER_M3K = 0.34
@@ -88,4 +89,73 @@ export function airConductance(b: BuildingSettings, volume: number): { infiltrat
 export function fanPower(b: BuildingSettings, totalVolume: number): number {
   if (b.ventilation.type === 'natural') return 0
   return b.ventilation.specificFanPower * b.ventilation.rate * totalVolume
+}
+
+/** Flow–return difference of an underfloor loop, K. */
+export const UFH_LOOP_DT = 5
+/** Combined convective + radiative heat transfer coefficient of a heated floor surface, W/(m²·K) (EN 1264). */
+export const FLOOR_SURFACE_H = 10.8
+
+/** Water-to-screed conductance per m² of covered floor by pipe spacing (mm), W/(m²·K). */
+const PIPE_K: [number, number][] = [
+  [100, 9],
+  [150, 7],
+  [200, 5.5],
+  [300, 4],
+]
+
+export interface UfhCoefficients {
+  /** floor area with pipes, m² */
+  area: number
+  /** water → screed, W/K */
+  kWater: number
+  /** screed → room (through the floor covering and surface), W/K */
+  kRoom: number
+  /** screed heat capacity, J/K */
+  capacity: number
+  /** floor covering resistance, m²K/W */
+  coveringR: number
+}
+
+/**
+ * Underfloor heating as a two-step path: warm water heats the screed, the
+ * screed heats the room through the floor covering. The screed's heat
+ * capacity is what makes underfloor heating slow to respond — and keeps
+ * giving off heat after the water stops.
+ */
+export function ufhCoefficients(u: UnderfloorSettings, roomArea: number): UfhCoefficients {
+  const area = roomArea * Math.max(0.1, Math.min(1, u.coverage))
+  let k = PIPE_K[PIPE_K.length - 1][1]
+  for (let i = 0; i < PIPE_K.length; i++) {
+    const [sp, kv] = PIPE_K[i]
+    if (u.pipeSpacing <= sp) {
+      if (i === 0) k = kv
+      else {
+        const [sp0, k0] = PIPE_K[i - 1]
+        k = k0 + ((kv - k0) * (u.pipeSpacing - sp0)) / (sp - sp0)
+      }
+      break
+    }
+  }
+  const coveringR = FLOOR_COVERINGS.find((c) => c.value === u.covering)?.resistance ?? 0.02
+  const h = 1 / (1 / FLOOR_SURFACE_H + coveringR)
+  const perM2 = u.system === 'dry' ? 35_000 : 130_000
+  return { area, kWater: k * area, kRoom: h * area, capacity: perM2 * area, coveringR }
+}
+
+/** Mean water temperature in the underfloor loops for a given boiler/heat-pump flow temperature. */
+export function ufhWaterTemp(src: HeatSource, flow: number): number {
+  return Math.min(flow, src.ufhMaxFlow) - UFH_LOOP_DT / 2
+}
+
+/** Steady-state underfloor output (W) at mean water temperature `tw` and room temperature `tr`. */
+export function ufhSteadyOutput(c: UfhCoefficients, tw: number, tr: number): number {
+  if (tw <= tr) return 0
+  return (tw - tr) / (1 / c.kWater + 1 / c.kRoom)
+}
+
+/** Floor surface temperature when the screed sits at `ts` in a room at `tr`. */
+export function floorSurfaceTemp(c: UfhCoefficients, ts: number, tr: number): number {
+  const q = (c.kRoom * (ts - tr)) / c.area // W/m² leaving the surface
+  return tr + q / FLOOR_SURFACE_H
 }

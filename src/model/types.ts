@@ -98,6 +98,22 @@ export interface HeatSource {
   carnotEfficiency: number
   /** gas boiler: efficiency when not condensing (0–1) */
   boilerEfficiency: number
+  /** mixing valve: highest water temperature sent into underfloor loops (°C) */
+  ufhMaxFlow: number
+}
+
+export type FloorCovering = 'tile' | 'wood' | 'carpet'
+
+/** Underfloor heating in one room: pipes in a screed (wet) or in panels under the floor (dry). */
+export interface UnderfloorSettings {
+  enabled: boolean
+  /** pipe spacing, mm (closer = more output per m²) */
+  pipeSpacing: number
+  covering: FloorCovering
+  /** share of the floor area with pipes (0–1) */
+  coverage: number
+  /** wet: pipes in ~65 mm screed (slow, lots of storage); dry: low-mass panels (fast) */
+  system: 'wet' | 'dry'
 }
 
 /** A named anchor point. The room on its level that contains it takes its name and overrides. */
@@ -108,6 +124,8 @@ export interface RoomTag {
   name: string
   /** optional per-room setpoint override (°C) */
   setpoint?: number
+  /** optional underfloor heating in this room */
+  ufh?: UnderfloorSettings
 }
 
 export type VentilationType = 'natural' | 'exhaust' | 'balanced'
