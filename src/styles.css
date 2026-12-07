@@ -562,3 +562,7 @@ kbd {
 .clipboard__actions .btn--xs { background: var(--surface); }
 .clipboard__actions .btn--xs:disabled { opacity: 0.45; cursor: default; }
 .clipboard__flash { display: inline-flex; align-items: center; gap: 4px; color: #0a7a1e; font-size: 11.5px; font-weight: 500; }
+
+.wall-legend { margin-top: 8px; padding-top: 7px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 4px; }
+.wall-legend__row { display: flex; align-items: center; gap: 7px; font-size: 11px; color: var(--text-2); }
+.wall-legend__swatch { width: 14px; height: 9px; border-radius: 2px; border: 1px solid; flex: none; }

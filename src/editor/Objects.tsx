@@ -5,7 +5,7 @@ import type { HeatSource, Opening, Radiator, Vec2, Wall } from '../model/types'
 import { levelElevation, openingSpan, wallLength } from '../model/geometry'
 import { useStore } from '../store/useStore'
 import { useSimulation, useTimeIndex } from '../store/useSimulation'
-import { ACCENT, WARM } from '../ui/colors'
+import { ACCENT, WALL_STYLES, WARM } from '../ui/colors'
 import { startDrag } from './drag'
 import { useLevelViews, type LevelView } from './display'
 
@@ -91,8 +91,11 @@ function WallMesh({ wall, openings, view, plan }: { wall: Wall; openings: Openin
   const L = wallLength(wall)
   const angle = Math.atan2(wall.b.y - wall.a.y, wall.b.x - wall.a.x)
   const mid: [number, number, number] = [(wall.a.x + wall.b.x) / 2, 0, (wall.a.y + wall.b.y) / 2]
-  const base = wall.exposure === 'neighbour' ? '#ece7f7' : wall.exposure === 'unheated' ? '#e7edf2' : view.active ? '#fbfbfc' : '#f1f2f4'
-  const color = selected ? '#cfe2fb' : hovered ? '#f1f5fb' : base
+  const style = WALL_STYLES[wall.exposure]
+  const base = view.active ? style.fill : style.inactive
+  const color = selected ? '#cfe2fb' : hovered ? (wall.exposure === 'outside' ? '#f1f5fb' : style.inactive) : base
+  // Boundary walls are a touch bigger so their colour wins at shared corners (no z-fighting).
+  const grow = style.inflate
   const hitDepth = Math.max(wall.thickness, 0.34)
   const pieces = useMemo(
     () => wallPieces(wall, openings, view.displayHeight, view.level.height, plan),
@@ -101,10 +104,10 @@ function WallMesh({ wall, openings, view, plan }: { wall: Wall; openings: Openin
   return (
     <group position={mid} rotation={[0, -angle, 0]}>
       {pieces.map((p, i) => (
-        <mesh key={i} position={[p.x, p.y, 0]} castShadow receiveShadow>
-          <boxGeometry args={[p.w, p.h, wall.thickness]} />
+        <mesh key={i} position={[p.x, p.y + grow / 2, 0]} castShadow receiveShadow>
+          <boxGeometry args={[p.w + grow, p.h + grow, wall.thickness + grow]} />
           <meshStandardMaterial color={color} roughness={0.9} metalness={0} />
-          <Edges threshold={20} color={selected ? ACCENT : '#a3aab5'} />
+          <Edges threshold={20} color={selected ? ACCENT : style.edge} />
         </mesh>
       ))}
       {/* Invisible, fatter pick target: thin walls are easy to hit, especially in plan view. */}

@@ -1,7 +1,7 @@
 import { useStore } from '../store/useStore'
 import { useToolState } from '../editor/ToolLayer'
 import { useSimulation } from '../store/useSimulation'
-import { TEMP_RANGE, tempGradientCSS } from './colors'
+import { TEMP_RANGE, WALL_STYLES, tempGradientCSS } from './colors'
 import { Segmented } from './controls'
 import { House, Plus } from 'lucide-react'
 import { useRoofAvailable } from '../editor/display'
@@ -40,6 +40,9 @@ export function Hud() {
   const sim = useSimulation()
   const cutaway = useStore((s) => s.cutaway)
   const setCutaway = useStore((s) => s.setCutaway)
+  const hasNeighbour = useStore((s) => s.house.walls.some((w) => w.exposure === 'neighbour'))
+  const hasUnheated = useStore((s) => s.house.walls.some((w) => w.exposure === 'unheated'))
+  const boundaryKinds = [...(hasNeighbour ? (['neighbour'] as const) : []), ...(hasUnheated ? (['unheated'] as const) : [])]
   return (
     <>
       <div className="hud hud--legend">
@@ -50,6 +53,16 @@ export function Hud() {
           <span>{setpoint}°</span>
           <span>{setpoint + TEMP_RANGE}°</span>
         </div>
+        {boundaryKinds.length > 0 && (
+          <div className="wall-legend">
+            {boundaryKinds.map((k) => (
+              <div key={k} className="wall-legend__row">
+                <span className="wall-legend__swatch" style={{ background: WALL_STYLES[k].fill, borderColor: WALL_STYLES[k].edge }} />
+                {WALL_STYLES[k].label}
+              </div>
+            ))}
+          </div>
+        )}
       </div>
       <div className="hud hud--hint">
         <span>{hintFor(tool, chain, rectStart, view)}</span>

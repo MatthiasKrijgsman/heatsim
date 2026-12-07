@@ -45,3 +45,14 @@ export function tempCSS(temp: number, setpoint: number): string {
 export function tempGradientCSS(): string {
   return `linear-gradient(90deg, ${STOPS.map(([p, c]) => `rgb(${c.join(',')}) ${((p + 1) / 2) * 100}%`).join(', ')})`
 }
+
+/**
+ * Wall styles by what is on the other side. Boundary walls are drawn a few
+ * millimetres larger ("inflate") so they win where they overlap a normal wall
+ * at a corner instead of flickering against it.
+ */
+export const WALL_STYLES = {
+  outside: { fill: '#fbfbfc', inactive: '#f1f2f4', edge: '#a3aab5', label: 'Outside wall', inflate: 0 },
+  neighbour: { fill: '#c9bcef', inactive: '#d6cdf2', edge: '#7d6cc2', label: 'Party wall · heated neighbour', inflate: 0.006 },
+  unheated: { fill: '#bcd4e6', inactive: '#cbdcea', edge: '#6b8ca6', label: 'Wall to unheated space', inflate: 0.004 },
+} as const
