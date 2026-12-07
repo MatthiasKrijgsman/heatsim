@@ -1,6 +1,6 @@
 import type { Boundary, House, Opening, UnderfloorSettings, Vec2 } from '../model/types'
 import { distToSegmentSq, leftNormal, openingSpan, pointOnWall, wallLength } from '../model/geometry'
-import { roofShape } from '../model/roof'
+import { roofShapes } from '../model/roof'
 
 /**
  * Room detection. Each level's walls are rasterised onto a fine grid (shared
@@ -341,9 +341,13 @@ export function detectZones(house: House): ZoneModel {
   }
   for (const { room, ...c } of ext.values()) rooms[room].exterior.push(c)
 
-  // Vertical contacts between stacked levels.
+  // Vertical contacts between stacked levels; roof-exposed cells are matched to the roof section above them.
   const cellArea = cell * cell
+  const shapes = roofShapes(house)
+  /** per section index: room index → covered roof area, m² */
+  const covered = shapes.map(() => new Map<number, number>())
   levels.forEach((level, li) => {
+    const levelShapes = shapes.map((sh, si) => ({ sh, si })).filter((x) => x.sh.levelId === level.id)
     const zone = levelZones[level.id]
     const below = li > 0 ? levelZones[levels[li - 1].id] : null
     const above = li < levels.length - 1 ? levelZones[levels[li + 1].id] : null
@@ -354,7 +358,16 @@ export function detectZones(house: House): ZoneModel {
       if (!below) room.groundArea += cellArea
       else if (below[k] === OUTSIDE || below[k] === VOID) room.exposedFloorArea += cellArea
       else if (below[k] >= 1) link(z - 1, below[k] - 1, cellArea, cellArea * house.building.interFloorU, true)
-      if (!above || above[k] === OUTSIDE || above[k] === VOID) room.roofArea += cellArea
+      if (!above || above[k] === OUTSIDE || above[k] === VOID) {
+        room.roofArea += cellArea
+        if (levelShapes.length) {
+          const i = k % nx
+          const px = minX + (i + 0.5) * cell
+          const py = minY + ((k - i) / nx + 0.5) * cell
+          const hit = levelShapes.find(({ sh }) => px >= sh.x0 && px <= sh.x1 && py >= sh.y0 && py <= sh.y1)
+          if (hit) covered[hit.si].set(z - 1, (covered[hit.si].get(z - 1) ?? 0) + cellArea)
+        }
+      }
     }
   })
 
@@ -369,19 +382,27 @@ export function detectZones(house: House): ZoneModel {
     if (z >= 1) rooms[z - 1].radiatorIds.push(r.id)
   }
 
-  // Rooms that go up into a heated sloped roof: more volume, more roof surface, gable walls.
-  const roof = roofShape(house)
-  if (roof && roof.type !== 'flat' && house.building.roof.insulation === 'slope') {
-    const top = rooms.filter((r) => r.isTop && r.roofArea > 0)
-    const totalRoof = top.reduce((a, r) => a + r.roofArea, 0) || 1
-    const outerWalls = walls.filter((w) => w.levelId === roof.levelId && w.exposure === 'outside')
+  // Rooms that go up into a heated sloped roof section: more volume, more roof surface, gable walls.
+  // Roof area not under any section stays a flat roof (factor 1).
+  const sloped = new Map<number, number>() // room → Σ area × slope factor over covered cells
+  shapes.forEach((sh, si) => {
+    if (sh.type === 'flat' || sh.insulation !== 'slope') return
+    const byRoom = covered[si]
+    const total = [...byRoom.values()].reduce((a, v) => a + v, 0)
+    if (!total) return
+    const outerWalls = walls.filter((w) => w.levelId === sh.levelId && w.exposure === 'outside')
     const gableU = outerWalls.length ? outerWalls.reduce((a, w) => a + w.uValue, 0) / outerWalls.length : house.building.newWallU
-    for (const r of top) {
-      r.volume += r.roofArea * roof.avgExtraHeight
-      r.roofFactor = roof.slopeFactor
-      r.gableArea = (roof.endWallArea * r.roofArea) / totalRoof
-      r.gableU = gableU
+    for (const [ri, area] of byRoom) {
+      const r = rooms[ri]
+      r.volume += area * sh.avgExtraHeight
+      sloped.set(ri, (sloped.get(ri) ?? 0) + area * (sh.slopeFactor - 1))
+      r.gableU = r.gableArea > 0 ? (r.gableU * r.gableArea + gableU * ((sh.endWallArea * area) / total)) / (r.gableArea + (sh.endWallArea * area) / total) : gableU
+      r.gableArea += (sh.endWallArea * area) / total
     }
+  })
+  for (const [ri, extra] of sloped) {
+    const r = rooms[ri]
+    if (r.roofArea > 0) r.roofFactor = 1 + extra / r.roofArea
   }
 
   return model

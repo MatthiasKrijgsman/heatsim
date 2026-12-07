@@ -155,6 +155,30 @@ export interface RoofSettings {
   insulation: 'slope' | 'ceiling'
 }
 
+/**
+ * One rectangular piece of roof, drawn on top of a floor. Overlapping
+ * sections make L-shapes and combined roofs; floor areas without a section
+ * above them have a flat roof.
+ */
+export interface RoofSection {
+  id: string
+  /** the floor this roof sits on (its base is the top of that floor's walls) */
+  levelId: string
+  /** rectangle on the wall centre lines, plan coordinates */
+  x0: number
+  y0: number
+  x1: number
+  y1: number
+  type: RoofType
+  /** degrees */
+  pitch: number
+  ridge: 'auto' | 'x' | 'y'
+  /** overhang past the walls, metres (also shades windows below) */
+  eaves: number
+  /** slope: heated attic under this roof; ceiling: insulated ceiling with a cold loft */
+  insulation: 'slope' | 'ceiling'
+}
+
 export interface BuildingSettings {
   /** W/(m²·K) — top of rooms with no room above */
   roofU: number
@@ -166,6 +190,7 @@ export interface BuildingSettings {
   floorBoundary: 'ground' | Boundary
   /** what's above the top floor: the roof (outside), a heated apartment or an unheated loft */
   roofBoundary: Boundary
+  /** defaults for newly drawn roof sections */
   roof: RoofSettings
   /** uncontrolled air leakage, air changes per hour */
   infiltration: number
@@ -258,7 +283,7 @@ export interface HeatingSchedule {
 }
 
 export interface House {
-  version: 4
+  version: 5
   name: string
   levels: Level[]
   walls: Wall[]
@@ -266,11 +291,12 @@ export interface House {
   radiators: Radiator[]
   heatSources: HeatSource[]
   roomTags: RoomTag[]
+  roofs: RoofSection[]
   building: BuildingSettings
   simulation: SimulationSettings
 }
 
-export type ObjectKind = 'wall' | 'opening' | 'radiator' | 'heatSource' | 'room'
+export type ObjectKind = 'wall' | 'opening' | 'radiator' | 'heatSource' | 'room' | 'roof'
 
 export interface Selection {
   kind: ObjectKind

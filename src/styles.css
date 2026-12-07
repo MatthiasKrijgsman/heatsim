@@ -566,3 +566,6 @@ kbd {
 .wall-legend { margin-top: 8px; padding-top: 7px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 4px; }
 .wall-legend__row { display: flex; align-items: center; gap: 7px; font-size: 11px; color: var(--text-2); }
 .wall-legend__swatch { width: 14px; height: 9px; border-radius: 2px; border: 1px solid; flex: none; }
+
+.floor-btn--roof { gap: 6px; }
+.floor-btn--roof svg { flex: none; opacity: 0.8; }

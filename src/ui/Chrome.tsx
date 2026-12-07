@@ -3,6 +3,7 @@ import { AppWindow, Box, DoorOpen, Download, FilePlus2, Flame, Grid2x2, Heater, 
 import { useStore, type Tool } from '../store/useStore'
 import type { House } from '../model/types'
 import { IconButton, Segmented } from './controls'
+import { RoofIcon } from './RightPanel'
 
 export const TOOLS: { id: Tool; label: string; key: string; icon: React.ReactNode }[] = [
   { id: 'select', label: 'Select & move', key: 'V', icon: <MousePointer2 size={17} /> },
@@ -12,6 +13,7 @@ export const TOOLS: { id: Tool; label: string; key: string; icon: React.ReactNod
   { id: 'door', label: 'Place door', key: 'D', icon: <DoorOpen size={17} /> },
   { id: 'radiator', label: 'Place radiator', key: 'A', icon: <Heater size={17} /> },
   { id: 'heatSource', label: 'Place heat source', key: 'H', icon: <Flame size={17} /> },
+  { id: 'roof', label: 'Draw roof section', key: 'F', icon: <RoofIcon size={17} /> },
 ]
 
 export function TopBar() {

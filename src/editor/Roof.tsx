@@ -1,9 +1,13 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo } from 'react'
 import * as THREE from 'three'
 import { Edges } from '@react-three/drei'
+import type { ThreeEvent } from '@react-three/fiber'
 import { useStore } from '../store/useStore'
-import { roofShape, type RoofShape } from '../model/roof'
-import { useLevelViews, useRoofVisible } from './display'
+import { normRect, roofShapes, type RoofShape } from '../model/roof'
+import type { RoofSection } from '../model/types'
+import { ACCENT } from '../ui/colors'
+import { startDrag } from './drag'
+import { useLevelViews, useVisibleRoofs } from './display'
 
 type P3 = [number, number, number]
 
@@ -76,24 +80,121 @@ function buildRoof(r: RoofShape): { roof: THREE.BufferGeometry; ends: THREE.Buff
 }
 
 /** The roof over the top floor, shown in 3D when the whole house is visible with full walls. */
+/** All roof sections that are visible right now. */
 export function Roof() {
   const house = useStore((s) => s.house)
-  const visible = useRoofVisible()
-  const shape = useMemo(() => roofShape(house), [house])
-  const geos = useMemo(() => (shape ? buildRoof(shape) : null), [shape])
-  if (!shape || !geos || !visible) return null
+  const visible = useVisibleRoofs()
+  const shapes = useMemo(() => roofShapes(house), [house])
   return (
     <group>
-      <mesh geometry={geos.roof} castShadow receiveShadow>
-        <meshStandardMaterial color="#8e97a4" roughness={0.85} side={THREE.DoubleSide} flatShading />
-        <Edges threshold={15} color="#5f6773" />
+      {shapes
+        .filter((sh) => visible.has(sh.id))
+        .map((sh) => (
+          <RoofSectionMesh key={sh.id} shape={sh} />
+        ))}
+    </group>
+  )
+}
+
+export function RoofSectionMesh({ shape, ghost = false }: { shape: RoofShape; ghost?: boolean }) {
+  const geos = useMemo(() => buildRoof(shape), [shape])
+  useEffect(
+    () => () => {
+      geos.roof.dispose()
+      geos.ends?.dispose()
+    },
+    [geos],
+  )
+  const editRoof = useStore((s) => s.editRoof)
+  const tool = useStore((s) => s.tool)
+  const plan = useStore((s) => s.view === 'plan')
+  const selected = useStore((s) => s.selection?.kind === 'roof' && s.selection.id === shape.id)
+  const hovered = useStore((s) => s.hover?.kind === 'roof' && s.hover.id === shape.id)
+  const select = useStore((s) => s.select)
+  const setHover = useStore((s) => s.setHover)
+  const section = useStore((s) => s.house.roofs.find((r) => r.id === shape.id))
+  const interactive = editRoof && tool === 'select' && !ghost
+  const handlers = interactive
+    ? {
+        onPointerOver: (e: ThreeEvent<PointerEvent>) => {
+          e.stopPropagation()
+          setHover({ kind: 'roof', id: shape.id })
+          document.body.style.cursor = 'grab'
+        },
+        onPointerOut: () => {
+          setHover(null)
+          document.body.style.cursor = ''
+        },
+        onPointerDown: (e: ThreeEvent<PointerEvent>) => {
+          if (e.button !== 0) return
+          e.stopPropagation()
+          startDrag({ kind: 'roof', id: shape.id }, e.nativeEvent.clientX, e.nativeEvent.clientY)
+          select({ kind: 'roof', id: shape.id })
+        },
+        onClick: (e: ThreeEvent<MouseEvent>) => e.stopPropagation(),
+      }
+    : {}
+  const color = ghost ? ACCENT : selected ? '#9fbfe9' : hovered ? '#a6afbc' : '#8e97a4'
+  // In plan view the roof is see-through so the walls underneath stay readable.
+  const opacity = ghost ? 0.4 : plan ? 0.45 : 1
+  return (
+    <group>
+      <mesh geometry={geos.roof} castShadow={!ghost && !plan} receiveShadow {...handlers}>
+        <meshStandardMaterial
+          color={color}
+          roughness={0.85}
+          side={THREE.DoubleSide}
+          flatShading
+          transparent={opacity < 1}
+          opacity={opacity}
+          depthWrite={opacity >= 1}
+        />
+        {!ghost && <Edges threshold={15} color={selected ? ACCENT : '#5f6773'} />}
       </mesh>
-      {geos.ends && (
-        <mesh geometry={geos.ends} castShadow receiveShadow>
-          <meshStandardMaterial color="#fbfbfc" roughness={0.9} side={THREE.DoubleSide} />
-          <Edges threshold={15} color="#a3aab5" />
+      {geos.ends && !plan && (
+        <mesh geometry={geos.ends} castShadow={!ghost} receiveShadow>
+          <meshStandardMaterial color={ghost ? ACCENT : '#fbfbfc'} roughness={0.9} side={THREE.DoubleSide} transparent={ghost} opacity={ghost ? 0.3 : 1} />
+          {!ghost && <Edges threshold={15} color="#a3aab5" />}
         </mesh>
       )}
+      {selected && section && editRoof && !ghost && <CornerHandles section={section} y={shape.baseY} />}
+    </group>
+  )
+}
+
+/** Drag handles on the four corners of a selected roof section (resize, opposite corner fixed). */
+function CornerHandles({ section, y }: { section: RoofSection; y: number }) {
+  const r = normRect(section)
+  const corners: [number, number][] = [
+    [r.x0, r.y0],
+    [r.x1, r.y0],
+    [r.x1, r.y1],
+    [r.x0, r.y1],
+  ]
+  return (
+    <group>
+      {corners.map(([x, z], i) => (
+        <mesh
+          key={i}
+          position={[x, y + 0.05, z]}
+          renderOrder={20}
+          onPointerOver={(e) => {
+            e.stopPropagation()
+            document.body.style.cursor = 'nwse-resize'
+          }}
+          onPointerOut={() => (document.body.style.cursor = '')}
+          onPointerDown={(e) => {
+            if (e.button !== 0) return
+            e.stopPropagation()
+            startDrag({ kind: 'roofCorner', id: section.id, corner: i as 0 | 1 | 2 | 3 }, e.nativeEvent.clientX, e.nativeEvent.clientY)
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <cylinderGeometry args={[0.2, 0.2, 0.05, 24]} />
+          <meshBasicMaterial color="#ffffff" depthTest={false} />
+          <Edges color={ACCENT} renderOrder={21} />
+        </mesh>
+      ))}
     </group>
   )
 }

@@ -14,7 +14,7 @@ import {
   type UfhCoefficients,
 } from './physics'
 import { GLASS_FRACTION, planAzimuth, shadedIrradiance, type WindowShade } from './solar'
-import { eavesAlongWall, roofShape } from '../model/roof'
+import { eavesFor, roofShapes } from '../model/roof'
 import type { Boundary } from '../model/types'
 import { scenarioClimate, type Climate } from './climate'
 import { gasPricePerKwh } from '../model/gas'
@@ -167,7 +167,7 @@ export function buildNetwork(house: House, rooms: Room[]): Network {
   const links: Network['links'] = []
   const windows: Network['windows'] = []
   const parts: Parts[] = []
-  const roof = roofShape(house)
+  const roofs = roofShapes(house)
   const openings = new Map(house.openings.map((o) => [o.id, o]))
   const wallsById = new Map(house.walls.map((w) => [w.id, w]))
   const levelHeight = new Map(house.levels.map((l) => [l.id, l.height]))
@@ -184,7 +184,8 @@ export function buildNetwork(house: House, rooms: Room[]): Network {
         const h = levelHeight.get(r.levelId) ?? 2.7
         let overhang = o.overhang
         let gap = o.overhangGap
-        if (roof && wall && eavesAlongWall(roof, wall)) {
+        const roof = wall && eavesFor(roofs, wall)
+        if (roof && wall) {
           const eavesGap = Math.max(0, h - (o.sill + o.height))
           if (roof.eaves + wall.thickness / 2 > overhang) {
             overhang = roof.eaves + wall.thickness / 2
@@ -201,11 +202,14 @@ export function buildNetwork(house: House, rooms: Room[]): Network {
       }
     }
     // Ceiling: the roof (or the dwelling/loft above on the top floor).
-    if (r.isTop) {
+    if (r.isTop && b.roofBoundary !== 'outside') {
       const rb = b.roofBoundary
-      p.roof[rb] += (rb === 'neighbour' ? b.interFloorU : b.roofU) * r.roofArea * (rb === 'outside' ? r.roofFactor : 1)
+      p.roof[rb] += (rb === 'neighbour' ? b.interFloorU : b.roofU) * r.roofArea
+    } else {
+      // Under the building's own roof sections (sloped area, gable walls) or a flat roof.
+      p.roof.outside += b.roofU * r.roofArea * r.roofFactor
       p.walls.outside += r.gableArea * r.gableU
-    } else p.roof.outside += b.roofU * r.roofArea
+    }
     // Floor: ground (or the space below) on the lowest floor, outside air under overhangs.
     if (r.groundArea > 0) {
       const fb = b.floorBoundary

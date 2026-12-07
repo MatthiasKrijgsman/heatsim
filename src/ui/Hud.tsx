@@ -5,11 +5,12 @@ import { TEMP_RANGE, WALL_STYLES, tempGradientCSS } from './colors'
 import { Segmented } from './controls'
 import { House, Plus } from 'lucide-react'
 import { useRoofAvailable } from '../editor/display'
+import { RoofIcon } from './RightPanel'
 import { compassEls } from '../editor/Sun'
 
 const gradient = tempGradientCSS()
 
-function hintFor(tool: string, chain: number, rectStart: boolean, view: string): string {
+function hintFor(tool: string, chain: number, rectStart: boolean, view: string, editRoof = false): string {
   switch (tool) {
     case 'wall':
       return chain === 0
@@ -23,9 +24,14 @@ function hintFor(tool: string, chain: number, rectStart: boolean, view: string):
       return 'Hover a wall and click to add a door · exterior doors lose heat, interior doors connect rooms'
     case 'radiator':
       return 'Hover a wall and click to mount a radiator on that side'
+    case 'roof':
+      return rectStart
+        ? 'Click the opposite corner · Esc to cancel'
+        : 'Click two corners to draw a roof section · snaps to wall corners · overlapping sections make L-shapes'
     case 'heatSource':
       return 'Click inside a room to place the heat source'
     default:
+      if (editRoof) return 'Editing the roof · click a section to select, drag to move, drag corners to resize · F to draw · Esc to leave'
       return view === 'plan'
         ? 'Click to select · drag selected walls, corners, radiators and the heat source · drag empty space or middle-drag to pan'
         : 'Click to select · drag objects to move · drag empty space to orbit, middle-drag to pan, scroll to zoom'
@@ -34,6 +40,7 @@ function hintFor(tool: string, chain: number, rectStart: boolean, view: string):
 
 export function Hud() {
   const tool = useStore((s) => s.tool)
+  const editRoofHint = useStore((s) => s.editRoof)
   const view = useStore((s) => s.view)
   const setpoint = useStore((s) => s.house.simulation.setpoint)
   const { cursor, chain, rectStart } = useToolState()
@@ -65,7 +72,7 @@ export function Hud() {
         )}
       </div>
       <div className="hud hud--hint">
-        <span>{hintFor(tool, chain, rectStart, view)}</span>
+        <span>{hintFor(tool, chain, rectStart, view, editRoofHint)}</span>
       </div>
       {view === '3d' && (
         <div className="hud hud--walls">
@@ -97,21 +104,41 @@ function FloorPicker() {
   const addLevel = useStore((s) => s.addLevel)
   const sim = useSimulation()
   const roofAvailable = useRoofAvailable()
+  const editRoof = useStore((s) => s.editRoof)
+  const setEditRoof = useStore((s) => s.setEditRoof)
+  const roofCount = useStore((s) => s.house.roofs.length)
   const showRoof = useStore((s) => s.showRoof)
   const setShowRoof = useStore((s) => s.setShowRoof)
   return (
     <div className="hud hud--floors">
       <div className="hud__title">Floors</div>
+      <div className="floor-row-hud">
+        <button
+          className={`floor-btn floor-btn--roof ${editRoof ? 'is-active' : ''}`}
+          onClick={() => setEditRoof(!editRoof)}
+          data-tip={editRoof ? 'Back to the top floor' : 'Edit the roof: draw, move and resize roof sections'}
+        >
+          <RoofIcon size={13} />
+          <span className="floor-btn__name">Roof</span>
+          <span className="floor-btn__meta">{roofCount}</span>
+        </button>
+      </div>
       {[...levels].reverse().map((l, i) => {
         const rooms = sim.zones.rooms.filter((r) => r.levelId === l.id).length
         const isTop = i === 0
         return (
           <div key={l.id} className="floor-row-hud">
-            <button className={`floor-btn ${l.id === activeId ? 'is-active' : ''}`} onClick={() => setActive(l.id)}>
+            <button
+              className={`floor-btn ${l.id === activeId && !editRoof ? 'is-active' : ''}`}
+              onClick={() => {
+                setEditRoof(false)
+                setActive(l.id)
+              }}
+            >
               <span className="floor-btn__name">{l.name}</span>
               <span className="floor-btn__meta">{rooms}</span>
             </button>
-            {isTop && roofAvailable && (
+            {isTop && roofAvailable && !editRoof && (
               <button
                 className={`roof-toggle ${showRoof ? 'is-on' : 'is-off'}`}
                 onClick={() => setShowRoof(!showRoof)}

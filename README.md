@@ -17,6 +17,7 @@ npm run dev
 | `N` / `D` | Cut a window / door into the wall you hover (red ghost = overlaps another opening) |
 | `A` | Mount a radiator on the wall you hover, on the side the cursor is on |
 | `H` | Place the heat source (heat pump or gas boiler) |
+| `F` | Draw a roof section (enters roof editing) |
 | Mouse | Left-drag empty space: orbit (3D) or pan (plan) · middle-drag: pan · scroll: zoom |
 | `P` | Toggle 3D / plan view · `PageUp`/`PageDown` switch floor · `Space` play/pause · `⌘Z` / `⇧⌘Z` undo/redo · `⌫` delete |
 
@@ -26,7 +27,7 @@ Rooms are detected automatically from closed walls. Click a room (or its label) 
 
 **Surroundings (apartments).** In the Building tab, *Surroundings* sets what is below the lowest floor (ground, a heated apartment, an unheated space or outside air) and above the top floor (the roof, a heated apartment or an unheated loft). The *House* and *Apartment* buttons set both at once. Any outer wall can be marked as a party wall to a heated neighbour or as facing an unheated space; select it and use *Other side*. Those neighbour and unheated temperatures are set in the Climate tab.
 
-**Roof.** Choose flat, gable, hip or shed, with pitch, ridge direction and eaves overhang. Insulated at the slope (heated attic): the top-floor rooms gain volume, a larger roof surface and gable end walls. Insulated at the ceiling (cold loft): only the ceiling counts. The roof is drawn in 3D with *Full walls* while viewing the top floor. Its eaves also shade the top-floor windows below them.
+**Roof.** The roof is drawn in its own layer. Click **Roof** at the top of the floor picker, or use the roof tool (`F`), and click two corners to draw a rectangular roof section. Each section has its own shape (flat, gable, hip, shed), pitch, ridge direction, eaves and insulation (slope = heated attic, ceiling = cold loft), and sits on a chosen floor. Overlapping sections combine into L-shapes, a lower garage roof and so on. Floor area with no section above it counts as a flat roof. Select a section to drag it, resize it by its corner handles, or edit it in the inspector. The Building tab lists all sections and holds the defaults for new ones. Roofs show in 3D with *Full walls*, always while editing the roof, and see-through in plan view. Each section's eaves shade the windows directly below them. Esc leaves roof editing.
 
 **Underfloor heating.** Select a room and switch on *Underfloor heating*. Choose a screed (wet) or dry panel system, pipe spacing, floor covering and coverage. A room can have underfloor heating alone or together with radiators. Heated floors show pipe stripes that glow with the loop's output. The heat source's *Underfloor max flow* is the mixing valve that caps loop water temperature.
 

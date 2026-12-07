@@ -8,8 +8,8 @@ import { compassLabel, planAzimuth } from '../sim/solar'
 import { fmtM3, gasM3, gasPricePerKwh } from '../model/gas'
 import { CLIMATE_PROFILES, typicalMonth } from '../sim/climate'
 import { WeatherCard, WeatherLoader } from './WeatherSection'
-import { eavesAlongWall, roofShape } from '../model/roof'
-import type { HeatSource, Opening, Radiator, UnderfloorSettings, VentilationType, Wall } from '../model/types'
+import { eavesFor, normRect, roofShapes, sectionShape } from '../model/roof'
+import type { HeatSource, Opening, Radiator, RoofSection as RoofSectionModel, UnderfloorSettings, VentilationType, Wall } from '../model/types'
 import type { Room } from '../sim/zones'
 import { heatPumpCOP, boilerEfficiency, flowTemperature, radiatorOutput } from '../sim/physics'
 import { NumberField, Section, SelectField, Segmented, TextField } from './controls'
@@ -62,6 +62,10 @@ function Inspector() {
     if (s) return <HeatSourceInspector src={s} />
   }
   if (selection?.kind === 'room') return <RoomInspector roomKey={selection.id} />
+  if (selection?.kind === 'roof') {
+    const r = house.roofs.find((x) => x.id === selection.id)
+    if (r) return <RoofInspector section={r} />
+  }
   return <Overview />
 }
 
@@ -743,8 +747,8 @@ function OpeningInspector({ opening, wall }: { opening: Opening; wall: Wall }) {
   const contact = sim.zones.rooms.flatMap((r) => r.exterior.filter((c) => c.id === opening.id).map((c) => ({ room: r, c })))[0]
   const solarAvg = sim.solarByWindow[opening.id]
   const house = useStore((st) => st.house)
-  const roof = roofShape(house)
-  const eaves = roof && eavesAlongWall(roof, wall) ? roof.eaves + wall.thickness / 2 : null
+  const roof = eavesFor(roofShapes(house), wall)
+  const eaves = roof ? roof.eaves + wall.thickness / 2 : null
   const facing = contact?.c.outward ? compassLabel(planAzimuth(contact.c.outward, s.northAngle)) : null
   const patch = (p: Partial<Opening>) => update(opening.id, p)
   const maxHeight = (level?.height ?? 2.7) - opening.sill
@@ -1127,76 +1131,190 @@ function BoundariesSection() {
   )
 }
 
-function RoofSection() {
-  const b = useStore((s) => s.house.building)
-  const update = useStore((s) => s.updateBuilding)
-  const house = useStore((s) => s.house)
-  const r = b.roof
-  const set = (p: Partial<typeof r>) => update({ roof: { ...r, ...p } })
-  if (b.roofBoundary !== 'outside') return null
-  const shape = roofShape(house)
+type RoofFieldsValue = Pick<RoofSectionModel, 'type' | 'pitch' | 'ridge' | 'eaves' | 'insulation'>
+
+/** Shape, pitch, ridge, eaves and insulation — shared by roof sections and the defaults for new ones. */
+function RoofFields({ value, onChange, allowFlat = true }: { value: RoofFieldsValue; onChange: (p: Partial<RoofFieldsValue>) => void; allowFlat?: boolean }) {
   return (
-    <Section title="Roof">
+    <>
       <SelectField
         label="Shape"
-        value={r.type}
+        value={value.type}
         options={[
-          { value: 'flat', label: 'Flat' },
-          { value: 'gable', label: 'Gable (pitched)' },
-          { value: 'hip', label: 'Hip' },
-          { value: 'shed', label: 'Shed (mono-pitch)' },
+          ...(allowFlat ? [{ value: 'flat' as const, label: 'Flat' }] : []),
+          { value: 'gable' as const, label: 'Gable (pitched)' },
+          { value: 'hip' as const, label: 'Hip' },
+          { value: 'shed' as const, label: 'Shed (mono-pitch)' },
         ]}
-        onChange={(type) => set({ type })}
+        onChange={(type) => onChange({ type })}
       />
-      {r.type !== 'flat' && (
+      {value.type !== 'flat' && (
         <>
-          <NumberField label="Pitch" value={r.pitch} step={5} min={5} max={65} unit="°" onChange={(pitch) => set({ pitch })} />
-          {r.type !== 'hip' && (
+          <NumberField label="Pitch" value={value.pitch} step={5} min={5} max={65} unit="°" onChange={(pitch) => onChange({ pitch })} />
+          {value.type !== 'hip' && (
             <SelectField
               label="Ridge"
-              value={r.ridge}
+              value={value.ridge}
               options={[
                 { value: 'auto', label: 'Along longest side' },
                 { value: 'x', label: 'Left–right' },
                 { value: 'y', label: 'Front–back' },
               ]}
-              onChange={(ridge) => set({ ridge })}
+              onChange={(ridge) => onChange({ ridge })}
             />
           )}
           <SelectField
             label="Insulated at"
-            value={r.insulation}
+            value={value.insulation}
             options={[
               { value: 'slope', label: 'Roof slope (heated attic)' },
-              { value: 'ceiling', label: 'Top-floor ceiling (cold loft)' },
+              { value: 'ceiling', label: 'Ceiling (cold loft)' },
             ]}
-            onChange={(insulation) => set({ insulation })}
+            onChange={(insulation) => onChange({ insulation })}
           />
         </>
       )}
       <NumberField
         label="Eaves overhang"
-        value={r.eaves}
+        value={value.eaves}
         step={0.1}
         min={0}
         max={2}
         unit="m"
-        hint="Also shades the top-floor windows below the eaves"
-        onChange={(eaves) => set({ eaves })}
+        hint="Also shades the windows below the eaves"
+        onChange={(eaves) => onChange({ eaves })}
       />
-      {shape && r.type !== 'flat' && (
-        <dl className="kv">
-          <dt>Ridge height</dt>
-          <dd>{shape.rise.toFixed(2)} m</dd>
-          {r.insulation === 'slope' && (
-            <>
-              <dt>Roof surface</dt>
-              <dd>×{shape.slopeFactor.toFixed(2)} of floor area</dd>
-            </>
-          )}
-        </dl>
+    </>
+  )
+}
+
+const ROOF_LABEL: Record<RoofSectionModel['type'], string> = { flat: 'Flat', gable: 'Gable', hip: 'Hip', shed: 'Shed' }
+
+/** Building tab: the drawn roof sections and the defaults for new ones. */
+function RoofSection() {
+  const b = useStore((s) => s.house.building)
+  const roofs = useStore((s) => s.house.roofs)
+  const levels = useStore((s) => s.house.levels)
+  const update = useStore((s) => s.updateBuilding)
+  const setEditRoof = useStore((s) => s.setEditRoof)
+  const select = useStore((s) => s.select)
+  if (b.roofBoundary !== 'outside') return null
+  return (
+    <Section
+      title={`Roof · ${roofs.length} section${roofs.length === 1 ? '' : 's'}`}
+      actions={
+        <button className="btn btn--xs" onClick={() => setEditRoof(true)}>
+          <RoofIcon size={13} /> Edit roof
+        </button>
+      }
+    >
+      {roofs.length === 0 && <p className="muted small">No roof drawn: every top ceiling counts as a flat roof. Use Edit roof to draw roof sections.</p>}
+      {roofs.length > 0 && (
+        <div className="list">
+          {roofs.map((r) => {
+            const n = normRect(r)
+            return (
+              <button
+                key={r.id}
+                className="list__row"
+                onClick={() => {
+                  setEditRoof(true)
+                  select({ kind: 'roof', id: r.id })
+                }}
+              >
+                <RoofIcon size={14} className="list__icon" />
+                <span className="list__main">
+                  {ROOF_LABEL[r.type]}
+                  {r.type !== 'flat' ? ` ${r.pitch}°` : ''}
+                </span>
+                <span className="list__meta">{levels.find((l) => l.id === r.levelId)?.name}</span>
+                <span className="list__value">
+                  {(n.x1 - n.x0).toFixed(1)} × {(n.y1 - n.y0).toFixed(1)} m
+                </span>
+              </button>
+            )
+          })}
+        </div>
       )}
+      <details className="weather-replace">
+        <summary>Defaults for new sections</summary>
+        <RoofFields value={b.roof} onChange={(p) => update({ roof: { ...b.roof, ...p } })} allowFlat={false} />
+      </details>
     </Section>
+  )
+}
+
+/** Inspector for one drawn roof section. */
+function RoofInspector({ section }: { section: RoofSectionModel }) {
+  const update = useStore((s) => s.updateRoof)
+  const del = useStore((s) => s.deleteSelection)
+  const house = useStore((s) => s.house)
+  const sim = useSimulation()
+  const shape = sectionShape(house, section)
+  const n = normRect(section)
+  const patch = (p: Partial<RoofSectionModel>) => update(section.id, p)
+  const under = sim.zones.rooms.filter(
+    (r) => r.levelId === section.levelId && r.label.x >= n.x0 && r.label.x <= n.x1 && r.label.y >= n.y0 && r.label.y <= n.y1,
+  )
+  return (
+    <>
+      <InspectorHeader icon={<RoofIcon size={15} />} title="Roof section" onDelete={del} />
+      <Section title="Shape">
+        <RoofFields value={section} onChange={patch} />
+      </Section>
+      <Section title="Placement">
+        <SelectField
+          label="Sits on"
+          value={section.levelId}
+          options={house.levels.map((l) => ({ value: l.id, label: l.name }))}
+          onChange={(levelId) => patch({ levelId })}
+        />
+        <NumberField
+          label="Width"
+          value={n.x1 - n.x0}
+          step={0.25}
+          min={0.5}
+          unit="m"
+          onChange={(v) => patch({ x0: n.x0, x1: n.x0 + v, y0: n.y0, y1: n.y1 })}
+        />
+        <NumberField
+          label="Depth"
+          value={n.y1 - n.y0}
+          step={0.25}
+          min={0.5}
+          unit="m"
+          onChange={(v) => patch({ x0: n.x0, x1: n.x1, y0: n.y0, y1: n.y0 + v })}
+        />
+        <p className="muted small">Drag the section to move it, or its corner handles to resize. Sizes are measured on the wall centre lines.</p>
+      </Section>
+      {shape && (
+        <Section title="Result">
+          <dl className="kv">
+            {section.type !== 'flat' && (
+              <>
+                <dt>Ridge height</dt>
+                <dd>{shape.rise.toFixed(2)} m</dd>
+                <dt>Sloped surface</dt>
+                <dd>×{shape.slopeFactor.toFixed(2)} of the floor area</dd>
+              </>
+            )}
+            <dt>Covers</dt>
+            <dd>{under.length ? under.map((r) => r.name).join(', ') : 'No rooms'}</dd>
+          </dl>
+        </Section>
+      )}
+    </>
+  )
+}
+
+/** A simple pitched-roof glyph. */
+export function RoofIcon({ size = 16, className }: { size?: number; className?: string }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className={className}>
+      <path d="M2 13 12 5l10 8" />
+      <path d="M5 11v8h14v-8" />
+      <path d="M9 19v-5h6v5" strokeOpacity={0.45} />
+    </svg>
   )
 }
 

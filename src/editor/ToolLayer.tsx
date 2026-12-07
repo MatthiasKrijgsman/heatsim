@@ -21,6 +21,9 @@ import { moveJoint, useStore } from '../store/useStore'
 import { ACCENT, WARM } from '../ui/colors'
 import { DRAG_THRESHOLD, endDrag, useDrag } from './drag'
 import { HeatSourceMesh, OpeningMesh, RadiatorMesh } from './Objects'
+import { RoofSectionMesh } from './Roof'
+import { makeRoofSection, normRect, sectionShape } from '../model/roof'
+import type { House } from '../model/types'
 import { useActiveLevelView, useLevelBelow } from './display'
 
 /** Cursor info shared with the HUD overlay. */
@@ -55,6 +58,10 @@ export function ToolLayer() {
   const openings = useStore((s) => s.house.openings)
   const building = useStore((s) => s.house.building)
   const view = useActiveLevelView()
+  const editRoof = useStore((s) => s.editRoof)
+  const house = useStore((s) => s.house)
+  // While editing roofs, the pointer works on the plane at the top of the floor's walls.
+  const planeY = editRoof ? view.elevation + view.level.height : view.elevation
   const below = useLevelBelow()
   const levelId = view.level.id
   const walls = useMemo(() => allWalls.filter((w) => w.levelId === levelId), [allWalls, levelId])
@@ -80,24 +87,24 @@ export function ToolLayer() {
   }, [tool, levelId])
 
   useEffect(() => {
-    const h = view.elevation + view.displayHeight + 0.3
+    const h = editRoof ? planeY + 0.6 : view.elevation + view.displayHeight + 0.3
     const c = cursor?.point
     const last = chain[chain.length - 1]
     let measure: Measure | null = null
     if (c && tool === 'wall' && last && dist(last, c) > 0.01) {
       measure = { text: `${dist(last, c).toFixed(2)} m`, position: [(last.x + c.x) / 2, h, (last.y + c.y) / 2] }
-    } else if (c && tool === 'room' && rectStart) {
+    } else if (c && (tool === 'room' || tool === 'roof') && rectStart) {
       measure = {
         text: `${Math.abs(c.x - rectStart.x).toFixed(2)} × ${Math.abs(c.y - rectStart.y).toFixed(2)} m`,
         position: [(rectStart.x + c.x) / 2, h, (rectStart.y + c.y) / 2],
       }
     }
     useToolState.setState({ cursor: c ?? ground ?? null, chain: chain.length, rectStart: !!rectStart, measure })
-  }, [cursor, ground, chain, rectStart, tool, view.elevation, view.displayHeight])
+  }, [cursor, ground, chain, rectStart, tool, view.elevation, view.displayHeight, editRoof, planeY])
 
   // Latest values for the DOM listeners below.
-  const live = useRef({ tool, walls, snapWalls, openings, building, chain, rectStart, levelId, elevation: view.elevation })
-  live.current = { tool, walls, snapWalls, openings, building, chain, rectStart, levelId, elevation: view.elevation }
+  const live = useRef({ tool, walls, snapWalls, openings, building, chain, rectStart, levelId, elevation: planeY })
+  live.current = { tool, walls, snapWalls, openings, building, chain, rectStart, levelId, elevation: planeY }
 
   useEffect(() => {
     const el = gl.domElement
@@ -138,7 +145,7 @@ export function ToolLayer() {
       const { tool, chain } = live.current
       setGround(p)
       if (tool === 'wall') setCursor(snap(p, chain[chain.length - 1]))
-      else if (tool === 'room') setCursor(snap(p))
+      else if (tool === 'room' || tool === 'roof') setCursor(snap(p))
       else if (tool === 'heatSource') setCursor({ point: snapToGrid(p, useStore.getState().gridSize), kind: 'grid' })
       else setCursor(null)
     }
@@ -192,6 +199,32 @@ export function ToolLayer() {
           ...h,
           openings: h.openings.map((o) => (o.id === t.id ? { ...o, wallId: place.wall.id, offset: place.offset } : o)),
         }))
+      } else if (t.kind === 'roof') {
+        const r0 = h0.roofs.find((r) => r.id === t.id)
+        if (!r0) return
+        const dd = free ? d : snapToGrid(d, st.gridSize)
+        st.updateGesture((h) => ({
+          ...h,
+          roofs: h.roofs.map((r) => (r.id === t.id ? { ...r, x0: r0.x0 + dd.x, x1: r0.x1 + dd.x, y0: r0.y0 + dd.y, y1: r0.y1 + dd.y } : r)),
+        }))
+      } else if (t.kind === 'roofCorner') {
+        const r0 = h0.roofs.find((r) => r.id === t.id)
+        if (!r0) return
+        const n = normRect(r0)
+        const corners = [
+          { x: n.x0, y: n.y0 },
+          { x: n.x1, y: n.y0 },
+          { x: n.x1, y: n.y1 },
+          { x: n.x0, y: n.y1 },
+        ]
+        const moving = corners[t.corner]
+        const fixed = corners[(t.corner + 2) % 4]
+        const target = snap({ x: moving.x + d.x, y: moving.y + d.y }).point
+        if (Math.abs(target.x - fixed.x) < 0.5 || Math.abs(target.y - fixed.y) < 0.5) return
+        st.updateGesture((h) => ({
+          ...h,
+          roofs: h.roofs.map((r) => (r.id === t.id ? { ...r, x0: fixed.x, y0: fixed.y, x1: target.x, y1: target.y } : r)),
+        }))
       } else if (t.kind === 'heatSource') {
         const s0 = h0.heatSources.find((s) => s.id === t.id)
         if (!s0) return
@@ -244,6 +277,12 @@ export function ToolLayer() {
         const c = [rectStart, { x: p.x, y: rectStart.y }, p, { x: rectStart.x, y: p.y }]
         st.addWalls(c.map((a, i) => makeWall(levelId, a, c[(i + 1) % 4], building)))
         setRectStart(null)
+      } else if (tool === 'roof') {
+        const p = snap(raw).point
+        if (!rectStart) return setRectStart(p)
+        if (Math.abs(p.x - rectStart.x) < 0.5 || Math.abs(p.y - rectStart.y) < 0.5) return
+        st.addRoof(makeRoofSection(levelId, rectStart, p, building.roof))
+        setRectStart(null)
       } else if (tool === 'window' || tool === 'door') {
         const hitW = nearestWall(raw, walls, 1.0)
         if (!hitW) return
@@ -276,7 +315,8 @@ export function ToolLayer() {
         else if (e.key === 'Escape') {
           const st = useStore.getState()
           if (st.tool !== 'select') st.setTool('select')
-          else st.select(null)
+          else if (st.selection) st.select(null)
+          else if (st.editRoof) st.setEditRoof(false)
         }
       }
     }
@@ -310,8 +350,9 @@ export function ToolLayer() {
   const last = chain[chain.length - 1]
 
   return (
-    <group position={[0, view.elevation, 0]}>
-      {(tool === 'wall' || tool === 'room') && cursor && <CursorMarker p={cursor.point} kind={cursor.kind} />}
+    <group position={[0, planeY, 0]}>
+      {(tool === 'wall' || tool === 'room' || tool === 'roof') && cursor && <CursorMarker p={cursor.point} kind={cursor.kind} />}
+      {tool === 'roof' && rectStart && cursor && <RoofGhost house={house} levelId={levelId} a={rectStart} b={cursor.point} planeY={planeY} />}
       {tool === 'wall' && last && cursor && <WallGhost a={last} b={cursor.point} height={h} thickness={t} />}
       {tool === 'wall' && chain.length > 1 && <CursorMarker p={chain[0]} kind="start" />}
       {tool === 'room' && rectStart && cursor && <RectGhost a={rectStart} b={cursor.point} height={h} thickness={t} />}
@@ -393,5 +434,20 @@ function OpeningGhost({
       ghost
       invalid={!place.valid}
     />
+  )
+}
+
+/** Live preview of the roof section being drawn. */
+function RoofGhost({ house, levelId, a, b, planeY }: { house: House; levelId: string; a: Vec2; b: Vec2; planeY: number }) {
+  const shape = useMemo(() => {
+    if (Math.abs(a.x - b.x) < 0.5 || Math.abs(a.y - b.y) < 0.5) return null
+    return sectionShape(house, makeRoofSection(levelId, a, b, house.building.roof))
+  }, [house, levelId, a, b])
+  if (!shape) return <RectGhost a={a} b={b} height={0.05} thickness={0.05} />
+  // Roof geometry is in world coordinates; undo this layer's offset.
+  return (
+    <group position={[0, -planeY, 0]}>
+      <RoofSectionMesh shape={shape} ghost />
+    </group>
   )
 }

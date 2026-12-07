@@ -14,6 +14,7 @@ import type {
   Wall,
 } from './types'
 import { uid } from './geometry'
+import { sectionOverLevel } from './roof'
 
 export const DEFAULT_LEVEL_HEIGHT = 2.7
 
@@ -219,13 +220,14 @@ export function sampleHouse(): House {
     { ...makeRadiator(first.id, p(10 - inset, 7.2), Math.PI / 2), width: 1.0, height: 0.9, ratedOutput: 2700 },
   ]
   return {
-    version: 4,
+    version: 5,
     name: 'Sample house',
     levels: [ground, first],
     walls,
     openings,
     radiators,
     heatSources: [{ ...makeHeatSource(ground.id, p(6.6, 7.3), 'heatpump'), capacity: 8000, flowTemp: 55 }],
+    roofs: [sectionOverLevel({ walls }, first.id, building.roof)!],
     roomTags: [
       { id: uid('t'), levelId: ground.id, position: p(3, 4), name: 'Living room' },
       { id: uid('t'), levelId: ground.id, position: p(8, 2.25), name: 'Study' },
@@ -242,7 +244,7 @@ export function sampleHouse(): House {
 
 export function emptyHouse(): House {
   return {
-    version: 4,
+    version: 5,
     name: 'Untitled house',
     levels: [makeLevel('Ground floor')],
     walls: [],
@@ -250,6 +252,7 @@ export function emptyHouse(): House {
     radiators: [],
     heatSources: [],
     roomTags: [],
+    roofs: [],
     building: { ...DEFAULT_BUILDING },
     simulation: { ...DEFAULT_SIMULATION },
   }

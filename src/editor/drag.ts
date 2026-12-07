@@ -8,6 +8,9 @@ export type DragTarget =
   | { kind: 'opening'; id: string }
   | { kind: 'heatSource'; id: string }
   | { kind: 'joint'; id: string; from: Vec2 }
+  | { kind: 'roof'; id: string }
+  /** dragging one corner of a roof section; the opposite corner stays put */
+  | { kind: 'roofCorner'; id: string; corner: 0 | 1 | 2 | 3 }
 
 /** Pointer movement (px) before a press on an object turns into a drag; less is a click. */
 export const DRAG_THRESHOLD = 5

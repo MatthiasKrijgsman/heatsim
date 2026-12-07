@@ -18,7 +18,8 @@ function useInteractive(kind: InteractiveKind, id: string, enabled: boolean) {
   const hovered = useStore((s) => isSel(s.hover, kind, id))
   const setHover = useStore((s) => s.setHover)
   const select = useStore((s) => s.select)
-  const active = enabled && tool === 'select'
+  const editRoof = useStore((s) => s.editRoof)
+  const active = enabled && tool === 'select' && !editRoof
   return {
     selected,
     hovered: active && hovered,

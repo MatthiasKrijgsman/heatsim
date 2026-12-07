@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
 import type { Level } from '../model/types'
 import { useStore } from '../store/useStore'
-import { roofShape } from '../model/roof'
+import { roofShapes } from '../model/roof'
 
 export const CUTAWAY_HEIGHT = 1.1
 
@@ -25,6 +25,7 @@ export function useLevelViews(): LevelView[] {
   const activeId = useStore((s) => s.activeLevelId)
   const view = useStore((s) => s.view)
   const cutaway = useStore((s) => s.cutaway)
+  const editRoof = useStore((s) => s.editRoof)
   return useMemo(() => {
     const activeIndex = Math.max(0, levels.findIndex((l) => l.id === activeId))
     const out: LevelView[] = []
@@ -33,13 +34,14 @@ export function useLevelViews(): LevelView[] {
       const active = index === activeIndex
       const visible = view === 'plan' ? active : index <= activeIndex
       if (visible) {
-        const displayHeight = active && view === '3d' && cutaway ? Math.min(CUTAWAY_HEIGHT, level.height) : level.height
+        // Roof editing needs the walls at full height so roofs sit on them.
+        const displayHeight = active && view === '3d' && cutaway && !editRoof ? Math.min(CUTAWAY_HEIGHT, level.height) : level.height
         out.push({ level, index, elevation, displayHeight, active })
       }
       elevation += level.height
     })
     return out
-  }, [levels, activeId, view, cutaway])
+  }, [levels, activeId, view, cutaway, editRoof])
 }
 
 export function useActiveLevelView(): LevelView {
@@ -60,21 +62,45 @@ export function useLevelBelow(): { level: Level; elevation: number } | null {
   }, [levels, activeId])
 }
 
-/** The roof can be drawn: 3D, full walls, the top floor (whole house) visible, and the building has its own roof. */
+/** The house has roof sections that can be drawn in this view (3D, full walls, whole house visible). */
 export function useRoofAvailable(): boolean {
   const house = useStore((s) => s.house)
   const view = useStore((s) => s.view)
   const cutaway = useStore((s) => s.cutaway)
   const activeId = useStore((s) => s.activeLevelId)
   return useMemo(
-    () => view === '3d' && !cutaway && house.levels[house.levels.length - 1]?.id === activeId && !!roofShape(house),
+    () => view === '3d' && !cutaway && house.levels[house.levels.length - 1]?.id === activeId && roofShapes(house).length > 0,
     [house, view, cutaway, activeId],
   )
 }
 
-/** The roof is actually drawn (available and not hidden by the user). */
-export function useRoofVisible(): boolean {
-  const available = useRoofAvailable()
+/** Ids of the roof sections to draw right now. */
+export function useVisibleRoofs(): Set<string> {
+  const house = useStore((s) => s.house)
+  const view = useStore((s) => s.view)
+  const cutaway = useStore((s) => s.cutaway)
   const show = useStore((s) => s.showRoof)
-  return available && show
+  const editRoof = useStore((s) => s.editRoof)
+  const views = useLevelViews()
+  return useMemo(() => {
+    const out = new Set<string>()
+    if (house.building.roofBoundary !== 'outside') return out
+    const visible = new Map(views.map((v) => [v.level.id, v]))
+    for (const r of house.roofs) {
+      const v = visible.get(r.levelId)
+      if (!v) continue
+      if (editRoof) out.add(r.id)
+      else if (view === '3d' && show && !(cutaway && v.active)) out.add(r.id)
+    }
+    return out
+  }, [house.roofs, house.building.roofBoundary, views, view, cutaway, show, editRoof])
+}
+
+/** Any roof is drawn over the active floor (room labels would float on it). */
+export function useRoofVisible(): boolean {
+  const visible = useVisibleRoofs()
+  const roofs = useStore((s) => s.house.roofs)
+  const activeId = useStore((s) => s.activeLevelId)
+  const editRoof = useStore((s) => s.editRoof)
+  return editRoof || roofs.some((r) => visible.has(r.id) && r.levelId === activeId)
 }

@@ -6,6 +6,7 @@ import type {
   Level,
   Opening,
   Radiator,
+  RoofSection,
   RoomTag,
   Selection,
   SimulationSettings,
@@ -14,8 +15,9 @@ import type {
 } from '../model/types'
 import { DEFAULT_LEVEL_HEIGHT, OPENING_BASE, emptyHouse, makeHeatSource, makeLevel, sampleHouse } from '../model/defaults'
 import { clampOpeningOffset, eq, uid } from '../model/geometry'
+import { sectionOverLevel } from '../model/roof'
 
-export type Tool = 'select' | 'wall' | 'room' | 'window' | 'door' | 'radiator' | 'heatSource'
+export type Tool = 'select' | 'wall' | 'room' | 'window' | 'door' | 'radiator' | 'heatSource' | 'roof'
 export type ViewMode = '3d' | 'plan'
 export type Scenario = 'on' | 'off'
 export type PanelTab = 'inspector' | 'building' | 'simulation'
@@ -42,6 +44,8 @@ interface State {
   cutaway: boolean
   /** visual only: draw the roof in the full-walls 3D view */
   showRoof: boolean
+  /** roof editing mode: roofs shown and selectable, walls drawn at full height */
+  editRoof: boolean
 
   scenario: Scenario
   /** settings copied from a window or door, ready to paste onto others */
@@ -73,6 +77,8 @@ interface Actions {
   setSnap: (s: boolean) => void
   setCutaway: (c: boolean) => void
   setShowRoof: (v: boolean) => void
+  /** enter/leave roof editing (entering selects the top floor) */
+  setEditRoof: (v: boolean) => void
   setScenario: (s: Scenario) => void
   setResultsPeriod: (p: 'scenario' | 'annual') => void
   setTimeIndex: (i: number) => void
@@ -94,6 +100,8 @@ interface Actions {
   /** apply the copied radiator size and output to these radiators, as one undo step */
   pasteRadiator: (ids: string[]) => number
   addRadiator: (r: Radiator) => void
+  addRoof: (r: RoofSection) => void
+  updateRoof: (id: string, patch: Partial<RoofSection>) => void
   updateRadiator: (id: string, patch: Partial<Radiator>) => void
   placeHeatSource: (levelId: string, p: Vec2) => void
   updateHeatSource: (id: string, patch: Partial<HeatSource>) => void
@@ -129,6 +137,7 @@ type AnyHouse = Omit<Partial<House>, 'building'> & {
  * Bring older saves up to the current model.
  * v1: single storey, no openings. v2: one air-change rate, no sun/site, no window g-values.
  * v3: no boundaries (party walls), roof shape, window shading or heating schedule.
+ * v4: one roof shape for the whole top floor instead of drawn roof sections.
  */
 export function normalize(input: AnyHouse): House {
   const base = emptyHouse()
@@ -154,7 +163,7 @@ export function normalize(input: AnyHouse): House {
   return {
     ...base,
     name: input.name ?? base.name,
-    version: 4,
+    version: 5,
     levels,
     walls,
     openings: (input.openings ?? [])
@@ -163,6 +172,16 @@ export function normalize(input: AnyHouse): House {
     radiators: (input.radiators ?? []).map((r) => ({ ...r, levelId: lvl(r.levelId) })),
     heatSources: (input.heatSources ?? []).map((s) => ({ ...makeHeatSource(lvl(s.levelId), s.position, s.type), ...s, levelId: lvl(s.levelId) })),
     roomTags: (input.roomTags ?? []).map((t) => ({ ...t, levelId: lvl(t.levelId) })),
+    roofs: input.roofs
+      ? input.roofs.filter((r) => known.has(r.levelId))
+      : // v4 and older had one roof over the top floor's outline.
+        (() => {
+          const old = { ...base.building.roof, ...building.roof }
+          const top = levels[levels.length - 1]
+          if (old.type === 'flat' || (building.roofBoundary ?? 'outside') !== 'outside') return []
+          const s = sectionOverLevel({ walls }, top.id, old)
+          return s ? [s] : []
+        })(),
     building: {
       ...base.building,
       ...building,
@@ -226,6 +245,7 @@ export const useStore = create<State & Actions>()((set, get) => ({
   snap: true,
   cutaway: true,
   showRoof: true,
+  editRoof: false,
 
   scenario: 'on',
   copiedOpening: null,
@@ -262,7 +282,14 @@ export const useStore = create<State & Actions>()((set, get) => ({
       return { house: next, past: [...s.past, s.house], future: s.future.slice(1), selection: null, ...keepLevel(next, s.activeLevelId) }
     }),
 
-  setTool: (tool) => set({ tool, hover: null, ...(tool !== 'select' ? { selection: null } : {}) }),
+  setTool: (tool) =>
+    set((s) => ({
+      tool,
+      hover: null,
+      ...(tool !== 'select' ? { selection: null } : {}),
+      // The roof tool works in roof mode; building tools leave it.
+      editRoof: tool === 'roof' ? true : tool === 'select' ? s.editRoof : false,
+    })),
   setView: (view) => set({ view }),
   setActiveLevel: (activeLevelId) => set((s) => (s.activeLevelId === activeLevelId ? s : { activeLevelId, selection: null, hover: null })),
   select: (selection) => set(selection ? { selection, panelTab: 'inspector' } : { selection }),
@@ -272,6 +299,14 @@ export const useStore = create<State & Actions>()((set, get) => ({
   setSnap: (snap) => set({ snap }),
   setCutaway: (cutaway) => set({ cutaway }),
   setShowRoof: (showRoof) => set({ showRoof }),
+  setEditRoof: (editRoof) =>
+    set((s) => ({
+      editRoof,
+      selection: null,
+      hover: null,
+      tool: editRoof ? (s.house.roofs.length ? 'select' : 'roof') : s.tool === 'roof' ? 'select' : s.tool,
+      ...(editRoof ? { activeLevelId: s.house.levels[s.house.levels.length - 1].id } : {}),
+    })),
   setScenario: (scenario) => set({ scenario }),
   setResultsPeriod: (resultsPeriod) => set({ resultsPeriod }),
   setTimeIndex: (timeIndex) => set({ timeIndex }),
@@ -310,6 +345,7 @@ export const useStore = create<State & Actions>()((set, get) => ({
         ...next,
         levels: h.levels.filter((l) => l.id !== id),
         radiators: h.radiators.filter((r) => r.levelId !== id),
+        roofs: h.roofs.filter((r) => r.levelId !== id),
         heatSources: h.heatSources.filter((s) => s.levelId !== id),
         roomTags: h.roomTags.filter((t) => t.levelId !== id),
       }
@@ -356,6 +392,11 @@ export const useStore = create<State & Actions>()((set, get) => ({
     return count
   },
   addRadiator: (r) => get().commit((h) => ({ ...h, radiators: [...h.radiators, r] })),
+  addRoof: (r) => {
+    get().commit((h) => ({ ...h, roofs: [...h.roofs, r] }))
+    set({ selection: { kind: 'roof', id: r.id }, panelTab: 'inspector', tool: 'select' })
+  },
+  updateRoof: (id, patch) => get().commit((h) => ({ ...h, roofs: h.roofs.map((r) => (r.id === id ? { ...r, ...patch } : r)) })),
   copyRadiator: (id) => {
     const r = get().house.radiators.find((x) => x.id === id)
     if (!r) return
@@ -415,6 +456,8 @@ export const useStore = create<State & Actions>()((set, get) => ({
           return { ...h, radiators: h.radiators.filter((r) => r.id !== sel.id) }
         case 'heatSource':
           return { ...h, heatSources: h.heatSources.filter((s) => s.id !== sel.id) }
+        case 'roof':
+          return { ...h, roofs: h.roofs.filter((r) => r.id !== sel.id) }
         default:
           return h
       }

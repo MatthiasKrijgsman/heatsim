@@ -120,7 +120,7 @@ function LevelFloor({ view, grid, zone }: { view: LevelView; grid: GridDims; zon
   }, [grid, zone, texture, result, t, sim, scenario, selectedRoom])
 
   const onClick = (e: ThreeEvent<MouseEvent>) => {
-    if (!view.active || tool !== 'select' || e.delta > 4) return
+    if (!view.active || tool !== 'select' || e.delta > 4 || useStore.getState().editRoof) return
     const i = Math.floor((e.point.x - grid.x0) / grid.cell)
     const j = Math.floor((e.point.z - grid.y0) / grid.cell)
     const z = zone[j * grid.nx + i]
