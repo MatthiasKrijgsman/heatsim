@@ -7,6 +7,7 @@ import { Floors } from './Floors'
 import { HeatSources, Radiators, Walls } from './Objects'
 import { OverlayProjector } from './overlay'
 import { SunLight } from './Sun'
+import { UfhPipes } from './UfhPipes'
 import { NeighbourSlabs, Roof } from './Roof'
 import { ToolLayer } from './ToolLayer'
 import { useDrag } from './drag'
@@ -156,6 +157,7 @@ export function Scene() {
         position={[0, -0.001, 0]}
       />
       <Floors />
+      <UfhPipes />
       <LevelBelowGhost />
       <Walls />
       <Roof />
