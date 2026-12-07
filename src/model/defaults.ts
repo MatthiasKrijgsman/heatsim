@@ -19,7 +19,8 @@ export const DEFAULT_BUILDING: BuildingSettings = {
   roofU: 0.25,
   floorU: 0.3,
   interFloorU: 1.5,
-  airChanges: 0.6,
+  infiltration: 0.3,
+  ventilation: { type: 'natural', rate: 0.4, heatRecovery: 0.85, specificFanPower: 0.15 },
   thermalMass: 165,
   internalGains: 3,
   newWallThickness: 0.3,
@@ -34,6 +35,10 @@ export const DEFAULT_SIMULATION: SimulationSettings = {
   durationHours: 48,
   electricityPrice: 0.3,
   gasPrice: 0.12,
+  latitude: 52,
+  northAngle: 0,
+  month: 1,
+  cloudCover: 0.6,
 }
 
 /** Presets shown in the wall inspector. */
@@ -46,12 +51,19 @@ export const WALL_PRESETS: { label: string; uValue: number; thickness: number }[
   { label: 'Interior partition', uValue: 1.8, thickness: 0.12 },
 ]
 
-export const WINDOW_PRESETS: { label: string; uValue: number }[] = [
-  { label: 'Single glazing', uValue: 5.1 },
-  { label: 'Double glazing (old)', uValue: 2.9 },
-  { label: 'HR++ double glazing', uValue: 1.3 },
-  { label: 'Triple glazing', uValue: 0.8 },
+export const WINDOW_PRESETS: { label: string; uValue: number; gValue: number }[] = [
+  { label: 'Single glazing', uValue: 5.1, gValue: 0.85 },
+  { label: 'Double glazing (old)', uValue: 2.9, gValue: 0.75 },
+  { label: 'HR++ double glazing', uValue: 1.3, gValue: 0.6 },
+  { label: 'Triple glazing', uValue: 0.8, gValue: 0.5 },
+  { label: 'Solar control glazing', uValue: 1.1, gValue: 0.35 },
 ]
+
+export const VENTILATION_PRESETS: Record<'natural' | 'exhaust' | 'balanced', { rate: number; specificFanPower: number; heatRecovery: number }> = {
+  natural: { rate: 0.4, specificFanPower: 0, heatRecovery: 0 },
+  exhaust: { rate: 0.5, specificFanPower: 0.15, heatRecovery: 0 },
+  balanced: { rate: 0.5, specificFanPower: 0.3, heatRecovery: 0.85 },
+}
 
 export const DOOR_PRESETS: { label: string; uValue: number }[] = [
   { label: 'Interior door', uValue: 2.5 },
@@ -86,8 +98,8 @@ export function makeWall(levelId: string, a: Vec2, b: Vec2, building: BuildingSe
 
 export function makeOpening(kind: OpeningKind, wallId: string, offset: number, overrides: Partial<Opening> = {}): Opening {
   return kind === 'window'
-    ? { id: uid('o'), wallId, kind, offset, width: 1.2, height: 1.3, sill: 0.9, uValue: 1.3, ...overrides }
-    : { id: uid('o'), wallId, kind, offset, width: 0.9, height: 2.1, sill: 0, uValue: 1.4, ...overrides }
+    ? { id: uid('o'), wallId, kind, offset, width: 1.2, height: 1.3, sill: 0.9, uValue: 1.3, gValue: 0.6, ...overrides }
+    : { id: uid('o'), wallId, kind, offset, width: 0.9, height: 2.1, sill: 0, uValue: 1.4, gValue: 0, ...overrides }
 }
 
 export function makeRadiator(levelId: string, position: Vec2, angle: number): Radiator {
@@ -174,7 +186,7 @@ export function sampleHouse(): House {
     { ...makeRadiator(first.id, p(10 - inset, 7.2), Math.PI / 2), width: 1.0, height: 0.9, ratedOutput: 2700 },
   ]
   return {
-    version: 2,
+    version: 3,
     name: 'Sample house',
     levels: [ground, first],
     walls,
@@ -190,13 +202,14 @@ export function sampleHouse(): House {
       { id: uid('t'), levelId: first.id, position: p(7.5, 6.25), name: 'Bathroom', setpoint: 22 },
     ],
     building,
-    simulation: { ...DEFAULT_SIMULATION },
+    // North points down in plan view, so the large living-room windows face south.
+    simulation: { ...DEFAULT_SIMULATION, northAngle: 180 },
   }
 }
 
 export function emptyHouse(): House {
   return {
-    version: 2,
+    version: 3,
     name: 'Untitled house',
     levels: [makeLevel('Ground floor')],
     walls: [],

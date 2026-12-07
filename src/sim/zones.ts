@@ -32,6 +32,9 @@ export interface Contact {
   kind: ContactKind
   area: number
   uValue: number
+  /** windows: solar energy transmittance and plan-space direction the glass faces (towards outside) */
+  gValue?: number
+  outward?: Vec2
 }
 
 export interface RoomNeighbor {
@@ -302,11 +305,12 @@ export function detectZones(house: House): ZoneModel {
         const room = (za === OUTSIDE ? zb : za) - 1
         const wallContact = ext.get(`${room}|${w.id}`)
         if (wallContact) wallContact.area = Math.max(0, wallContact.area - area)
-        ext.set(`${room}|${o.id}`, { room, id: o.id, kind: o.kind, area, uValue: o.uValue })
+        const outward = za === OUTSIDE ? n : { x: -n.x, y: -n.y }
+        ext.set(`${room}|${o.id}`, { room, id: o.id, kind: o.kind, area, uValue: o.uValue, gValue: o.gValue, outward })
       } else link(za - 1, zb - 1, 0, area * (o.uValue - w.uValue), false)
     }
   }
-  for (const c of ext.values()) rooms[c.room].exterior.push({ id: c.id, kind: c.kind, area: c.area, uValue: c.uValue })
+  for (const { room, ...c } of ext.values()) rooms[room].exterior.push(c)
 
   // Vertical contacts between stacked levels.
   const cellArea = cell * cell

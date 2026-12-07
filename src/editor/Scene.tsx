@@ -6,6 +6,7 @@ import { useStore } from '../store/useStore'
 import { Floors } from './Floors'
 import { HeatSources, Radiators, Walls } from './Objects'
 import { OverlayProjector } from './overlay'
+import { SunLight } from './Sun'
 import { ToolLayer } from './ToolLayer'
 import { useDrag } from './drag'
 import { useActiveLevelView, useLevelBelow } from './display'
@@ -135,18 +136,7 @@ export function Scene() {
       }}
     >
       <Cameras />
-      <hemisphereLight args={['#ffffff', '#dfe3ea', 1.4]} />
-      <directionalLight
-        position={[12, 22, 9]}
-        intensity={1.6}
-        castShadow
-        shadow-mapSize={[2048, 2048]}
-        shadow-camera-left={-25}
-        shadow-camera-right={25}
-        shadow-camera-top={25}
-        shadow-camera-bottom={-25}
-        shadow-bias={-0.0005}
-      />
+      <SunLight />
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.002, 0]} receiveShadow visible={view === '3d'}>
         <planeGeometry args={[400, 400]} />
         <shadowMaterial opacity={0.07} />

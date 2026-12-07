@@ -99,13 +99,35 @@ export function ResultsDock() {
               label={src?.type === 'gasboiler' ? 'Gas used' : 'Electricity used'}
               value={sim.on ? sim.on.energyInput.toFixed(1) : '—'}
               unit="kWh"
-              sub={sim.on ? `€${sim.on.cost.toFixed(2)} · ${sim.on.energyDelivered.toFixed(1)} kWh heat` : ''}
+              sub={
+                sim.on
+                  ? `€${sim.on.cost.toFixed(2)}${sim.on.fanEnergy > 0 ? ' incl. fans' : ''} · ${sim.on.energyDelivered.toFixed(1)} kWh heat`
+                  : ''
+              }
             />
             <Stat
               label={src?.type === 'gasboiler' ? 'Efficiency' : 'Average COP'}
               value={sim.on && sim.on.efficiency ? (src?.type === 'gasboiler' ? (sim.on.efficiency * 100).toFixed(0) : sim.on.efficiency.toFixed(2)) : '—'}
               unit={src?.type === 'gasboiler' && sim.on?.efficiency ? '%' : ''}
               sub={src ? `${(src.capacity / 1000).toFixed(1)} kW ${src.type === 'heatpump' ? 'heat pump' : 'boiler'}` : 'No heat source'}
+            />
+            <Stat
+              label="Solar gains"
+              value={sim.on ? sim.on.solarEnergy.toFixed(1) : '—'}
+              unit="kWh"
+              sub={sim.on ? `${fmtW((sim.on.solarEnergy * 1000) / Math.max(1, house.simulation.durationHours))} average` : ''}
+            />
+            <Stat
+              label={`Air exchange @ ${house.simulation.outsideMean}°C`}
+              value={sim.on ? fmtW(sim.lossTotals.infiltration + sim.lossTotals.ventilation).replace(/ (k?W)$/, '') : '—'}
+              unit={sim.on ? fmtW(sim.lossTotals.infiltration + sim.lossTotals.ventilation).split(' ')[1] : ''}
+              sub={
+                sim.lossTotals.recovered > 0.5
+                  ? `${fmtW(sim.lossTotals.recovered)} recovered`
+                  : sim.fanPower > 0
+                    ? `Fans ${fmtW(sim.fanPower)}`
+                    : 'Natural ventilation'
+              }
             />
             <Stat
               label="Coldest room · on"
@@ -180,6 +202,7 @@ function Charts({ mode, setMode }: { mode: ChartMode; setMode: (m: ChartMode) =>
     return [
       { id: 'heat', label: 'Heat delivered', color: SERIES[1], values: on.heat },
       { id: 'input', label: src?.type === 'gasboiler' ? 'Gas input' : 'Electric input', color: SERIES[0], values: on.input },
+      { id: 'solar', label: 'Solar gains', color: SERIES[2], values: on.solar },
     ]
   }, [mode, on, off, res, sim.zones.rooms, src?.type])
 

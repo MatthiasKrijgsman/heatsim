@@ -1,4 +1,4 @@
-import type { HeatSource, Radiator } from '../model/types'
+import type { BuildingSettings, HeatSource, Radiator } from '../model/types'
 
 /** Volumetric heat capacity of air in Wh/(m³·K). */
 export const AIR_WH_PER_M3K = 0.34
@@ -69,4 +69,23 @@ export function sourceInput(src: HeatSource, heat: number, flowTemp: number, out
 /** Outside temperature at hour `h`: coldest around 04:00, warmest around 16:00. */
 export function outsideTemperature(mean: number, swing: number, hour: number): number {
   return mean - swing * Math.cos((2 * Math.PI * (hour - 4)) / 24)
+}
+
+/**
+ * Air-exchange conductances for a room of `volume` m³, in W/K.
+ * Infiltration is uncontrolled leakage. The ventilation system's designed
+ * airflow loses heat too, minus what a balanced system's heat exchanger
+ * recovers from the extract air.
+ */
+export function airConductance(b: BuildingSettings, volume: number): { infiltration: number; ventilation: number; recovered: number } {
+  const infiltration = AIR_WH_PER_M3K * b.infiltration * volume
+  const gross = AIR_WH_PER_M3K * b.ventilation.rate * volume
+  const eta = b.ventilation.type === 'balanced' ? Math.max(0, Math.min(0.98, b.ventilation.heatRecovery)) : 0
+  return { infiltration, ventilation: gross * (1 - eta), recovered: gross * eta }
+}
+
+/** Fan electricity for the whole ventilation system, W. */
+export function fanPower(b: BuildingSettings, totalVolume: number): number {
+  if (b.ventilation.type === 'natural') return 0
+  return b.ventilation.specificFanPower * b.ventilation.rate * totalVolume
 }

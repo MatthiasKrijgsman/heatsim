@@ -4,6 +4,7 @@ import { useSimulation } from '../store/useSimulation'
 import { TEMP_RANGE, tempGradientCSS } from './colors'
 import { Segmented } from './controls'
 import { Plus } from 'lucide-react'
+import { compassEls } from '../editor/Sun'
 
 const gradient = tempGradientCSS()
 
@@ -69,6 +70,7 @@ export function Hud() {
         {cursor ? `x ${cursor.x.toFixed(2)}  y ${cursor.y.toFixed(2)} m` : `${sim.zones.rooms.length} room${sim.zones.rooms.length === 1 ? '' : 's'}`}
       </div>
       <FloorPicker />
+      <Compass />
     </>
   )
 }
@@ -95,6 +97,22 @@ function FloorPicker() {
       <button className="floor-btn floor-btn--add" onClick={() => addLevel(true)} data-tip="Add a floor on top (copies walls and windows)">
         <Plus size={12} /> Add floor
       </button>
+    </div>
+  )
+}
+
+/** North arrow and sun direction; rotated every frame by the scene to match the camera. */
+function Compass() {
+  return (
+    <div className="hud hud--compass" title="North arrow · the dot shows where the sun is">
+      <div className="compass__ring" />
+      <div className="compass__needle" ref={(el) => void (compassEls.needle = el)}>
+        <span className="compass__n">N</span>
+        <span className="compass__tip" />
+      </div>
+      <div className="compass__sun" ref={(el) => void (compassEls.sun = el)}>
+        <span />
+      </div>
     </div>
   )
 }

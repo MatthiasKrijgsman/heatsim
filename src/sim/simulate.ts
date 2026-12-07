@@ -1,5 +1,6 @@
 import type { House } from '../model/types'
-import { AIR_WH_PER_M3K, flowTemperature, outsideTemperature, radiatorOutput, sourceCapacity, sourceInput } from './physics'
+import { AIR_WH_PER_M3K, airConductance, fanPower, flowTemperature, outsideTemperature, radiatorOutput, sourceCapacity, sourceInput } from './physics'
+import { GLASS_FRACTION, planAzimuth, sunAt, verticalIrradiance } from './solar'
 import type { Room, ZoneModel } from './zones'
 
 /**
@@ -7,6 +8,7 @@ import type { Room, ZoneModel } from './zones'
  * outside air (walls, windows, doors, roof, overhanging floors, ventilation),
  * the ground (ground floors) and neighbouring rooms (interior walls and doors,
  * ceilings/floors between storeys). Integrated with explicit Euler steps.
+ * Rooms also gain heat from people/appliances and from sun through windows.
  */
 
 export interface RoomLoss {
@@ -15,7 +17,12 @@ export interface RoomLoss {
   doors: number
   roof: number
   floor: number
+  /** uncontrolled air leakage */
+  infiltration: number
+  /** ventilation system, after heat recovery */
   ventilation: number
+  /** heat the ventilation system's exchanger keeps in (not part of the total) */
+  recovered: number
   /** W to neighbouring rooms kept at different setpoints (negative = net gain) */
   neighbors: number
   total: number
@@ -41,6 +48,15 @@ export interface ScenarioResult {
   flowTemp: Float32Array
   /** per radiator delivered output, W */
   radiators: Record<string, Float32Array>
+  /** solar gains through all windows, W */
+  solar: Float32Array
+  solarEnergy: number
+  /** ventilation fan electricity over the run, kWh */
+  fanEnergy: number
+  /** warmest room temperature reached */
+  maxTemp: number
+  /** room index of maxTemp */
+  maxTempRoom: number
   energyDelivered: number
   energyInput: number
   cost: number
@@ -69,11 +85,18 @@ export interface SimulationResult {
   lossTotals: RoomLoss
   /** whole-house heat loss coefficient, W/K (excluding ground) */
   hlc: number
+  /** average solar gain per room / per window over the run, W */
+  solarByRoom: number[]
+  solarByWindow: Record<string, number>
+  /** constant fan power of the ventilation system, W */
+  fanPower: number
   warnings: Warning[]
   sampleCount: number
 }
 
 const SAMPLE_SECONDS = 600
+/** per-room/per-window solar averages from the latest run (identical in both scenarios) */
+let lastSolar: { byRoom: number[]; byWindow: Record<string, number> } = { byRoom: [], byWindow: {} }
 
 interface Network {
   rooms: Room[]
@@ -82,6 +105,9 @@ interface Network {
   Hground: Float64Array // W/K to ground
   gains: Float64Array // W
   links: { a: number; b: number; ua: number }[]
+  /** windows that can let sun in */
+  windows: { id: string; room: number; aperture: number; facing: number }[]
+  fan: number
 }
 
 function buildNetwork(house: House, rooms: Room[]): Network {
@@ -92,16 +118,23 @@ function buildNetwork(house: House, rooms: Room[]): Network {
   const Hground = new Float64Array(n)
   const gains = new Float64Array(n)
   const links: Network['links'] = []
+  const windows: Network['windows'] = []
   rooms.forEach((r, i) => {
     C[i] = b.thermalMass * 1000 * r.area + r.volume * AIR_WH_PER_M3K * 3600
     const envelope = r.exterior.reduce((s, c) => s + c.area * c.uValue, 0)
-    Hout[i] =
-      envelope + b.roofU * r.roofArea + b.floorU * r.exposedFloorArea + AIR_WH_PER_M3K * b.airChanges * r.volume
+    const air = airConductance(b, r.volume)
+    Hout[i] = envelope + b.roofU * r.roofArea + b.floorU * r.exposedFloorArea + air.infiltration + air.ventilation
+    for (const c of r.exterior) {
+      if (c.kind === 'window' && c.outward && (c.gValue ?? 0) > 0) {
+        windows.push({ id: c.id, room: i, aperture: c.area * GLASS_FRACTION * c.gValue!, facing: planAzimuth(c.outward, house.simulation.northAngle) })
+      }
+    }
     Hground[i] = b.floorU * r.groundArea
     gains[i] = b.internalGains * r.area
     for (const nb of r.neighbors) if (nb.room > i && nb.ua > 0) links.push({ a: i, b: nb.room, ua: nb.ua })
   })
-  return { rooms, C, Hout, Hground, gains, links }
+  const fan = fanPower(b, rooms.reduce((a, r) => a + r.volume, 0))
+  return { rooms, C, Hout, Hground, gains, links, windows, fan }
 }
 
 function runScenario(house: House, net: Network, heating: boolean): ScenarioResult {
@@ -131,6 +164,12 @@ function runScenario(house: House, net: Network, heating: boolean): ScenarioResu
   const heatS = new Float32Array(samples)
   const inputS = new Float32Array(samples)
   const flowS = new Float32Array(samples)
+  const solarS = new Float32Array(samples)
+  const solarRoom = new Float64Array(n) // J
+  const solarWin = new Float64Array(net.windows.length) // J
+  let solarEnergy = 0 // J
+  let maxTemp = -Infinity
+  let maxTempRoom = 0
   const radS: Record<string, Float32Array> = {}
   for (const r of activeRads) radS[r.id] = new Float32Array(samples)
 
@@ -155,6 +194,20 @@ function runScenario(house: House, net: Network, heating: boolean): ScenarioResu
     const hour = t / 3600
     const tOut = outsideTemperature(s.outsideMean, s.outsideSwing, hour)
     Q.fill(0)
+
+    // Sun through the glazing.
+    let solar = 0
+    const sun = sunAt(s, hour)
+    if (sun.ghi > 0) {
+      net.windows.forEach((w, k) => {
+        const q = w.aperture * verticalIrradiance(sun, w.facing)
+        Q[w.room] += q
+        solarRoom[w.room] += q * dt
+        solarWin[k] += q * dt
+        solar += q
+      })
+      solarEnergy += solar * dt
+    }
 
     // Heating: TRVs throttle each radiator proportionally around the room setpoint.
     let delivered = 0
@@ -202,6 +255,7 @@ function runScenario(house: House, net: Network, heating: boolean): ScenarioResu
       heatS[sample] = lastHeat
       inputS[sample] = lastInput
       flowS[sample] = lastFlow
+      solarS[sample] = solar
       activeRads.forEach((r, k) => (radS[r.id][sample] = radOut[k]))
       if (sample > 0) {
         if (deficit > 1) hoursUnder += SAMPLE_SECONDS / 3600
@@ -223,12 +277,22 @@ function runScenario(house: House, net: Network, heating: boolean): ScenarioResu
     for (let i = 0; i < n; i++) {
       T[i] += (Q[i] * dt) / net.C[i]
       if (T[i] < minTemp) minTemp = T[i]
+      if (T[i] > maxTemp) {
+        maxTemp = T[i]
+        maxTempRoom = i
+      }
     }
   }
 
   const kwh = (j: number) => j / 3.6e6
   const inKwh = kwh(energyInput)
   const price = src?.type === 'gasboiler' ? s.gasPrice : s.electricityPrice
+  const fanKwh = (net.fan * totalSeconds) / 3.6e6
+  const secs = Math.max(1, totalSeconds)
+  lastSolar = {
+    byRoom: Array.from(solarRoom, (j) => j / secs),
+    byWindow: Object.fromEntries(net.windows.map((w, k) => [w.id, solarWin[k] / secs])),
+  }
   return {
     heating,
     times,
@@ -239,9 +303,14 @@ function runScenario(house: House, net: Network, heating: boolean): ScenarioResu
     input: inputS,
     flowTemp: flowS,
     radiators: radS,
+    solar: solarS,
+    solarEnergy: kwh(solarEnergy),
+    fanEnergy: fanKwh,
+    maxTemp,
+    maxTempRoom,
     energyDelivered: kwh(energyDelivered),
     energyInput: inKwh,
-    cost: inKwh * price,
+    cost: inKwh * price + fanKwh * s.electricityPrice,
     efficiency: energyInput > 0 ? energyDelivered / energyInput : 0,
     minTemp: Number.isFinite(minTemp) ? minTemp : NaN,
     finalAverage: average[samples - 1],
@@ -264,7 +333,7 @@ function steadyLosses(house: House, net: Network): { losses: RoomLoss[]; totals:
     const windows = ua('window') * dT
     const doors = ua('door') * dT
     const roof = b.roofU * r.roofArea * dT
-    const vent = AIR_WH_PER_M3K * b.airChanges * r.volume * dT
+    const air = airConductance(b, r.volume)
     const floor = net.Hground[i] * (r.setpoint - s.groundTemp) + b.floorU * r.exposedFloorArea * dT
     const neighbors = r.neighbors.reduce((a, nb) => a + Math.max(0, nb.ua) * (r.setpoint - net.rooms[nb.room].setpoint), 0)
     const radiatorCapacity = src
@@ -276,9 +345,11 @@ function steadyLosses(house: House, net: Network): { losses: RoomLoss[]; totals:
       doors,
       roof,
       floor,
-      ventilation: vent,
+      infiltration: air.infiltration * dT,
+      ventilation: air.ventilation * dT,
+      recovered: air.recovered * dT,
       neighbors,
-      total: walls + windows + doors + roof + floor + vent + Math.max(0, neighbors),
+      total: walls + windows + doors + roof + floor + (air.infiltration + air.ventilation) * dT + Math.max(0, neighbors),
       ua: net.Hout[i] + net.Hground[i],
       radiatorCapacity,
     }
@@ -299,7 +370,7 @@ function steadyLosses(house: House, net: Network): { losses: RoomLoss[]; totals:
 }
 
 function emptyLoss(): RoomLoss {
-  return { walls: 0, windows: 0, doors: 0, roof: 0, floor: 0, ventilation: 0, neighbors: 0, total: 0, ua: 0, radiatorCapacity: 0 }
+  return { walls: 0, windows: 0, doors: 0, roof: 0, floor: 0, infiltration: 0, ventilation: 0, recovered: 0, neighbors: 0, total: 0, ua: 0, radiatorCapacity: 0 }
 }
 
 export function simulate(house: House, zones: ZoneModel): SimulationResult {
@@ -311,7 +382,7 @@ export function simulate(house: House, zones: ZoneModel): SimulationResult {
       level: 'info',
       text: house.walls.length ? 'No closed rooms yet — connect the walls to enclose a space.' : 'Draw walls to enclose a room and start simulating.',
     })
-    return { zones, on: null, off: null, losses: [], lossTotals: empty, hlc: 0, warnings, sampleCount: 0 }
+    return { zones, on: null, off: null, losses: [], lossTotals: empty, hlc: 0, warnings, sampleCount: 0, solarByRoom: [], solarByWindow: {}, fanPower: 0 }
   }
   const net = buildNetwork(house, rooms)
   const { losses, totals, hlc } = steadyLosses(house, net)
@@ -336,6 +407,23 @@ export function simulate(house: House, zones: ZoneModel): SimulationResult {
   }
 
   const on = runScenario(house, net, true)
+  const solar = lastSolar
   const off = runScenario(house, net, false)
-  return { zones, on, off, losses, lossTotals: totals, hlc, warnings, sampleCount: on.times.length }
+  if (on.maxTemp > house.simulation.setpoint + 4) {
+    const r = rooms[on.maxTempRoom]
+    warnings.push({ level: 'info', text: `${r.name} warms up to ${on.maxTemp.toFixed(1)} °C — mostly from sun through its windows.` })
+  }
+  return {
+    zones,
+    on,
+    off,
+    losses,
+    lossTotals: totals,
+    hlc,
+    warnings,
+    sampleCount: on.times.length,
+    solarByRoom: solar.byRoom,
+    solarByWindow: solar.byWindow,
+    fanPower: net.fan,
+  }
 }

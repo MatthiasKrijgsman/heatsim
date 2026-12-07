@@ -47,6 +47,8 @@ export interface Opening {
   sill: number
   /** W/(m²·K) */
   uValue: number
+  /** windows: total solar energy transmittance of the glazing (0–1) */
+  gValue: number
 }
 
 export interface Radiator {
@@ -97,6 +99,19 @@ export interface RoomTag {
   setpoint?: number
 }
 
+export type VentilationType = 'natural' | 'exhaust' | 'balanced'
+
+export interface VentilationSettings {
+  /** natural: trickle vents/grilles; exhaust: mechanical extract; balanced: supply + extract with heat recovery */
+  type: VentilationType
+  /** designed ventilation rate, air changes per hour */
+  rate: number
+  /** balanced only: share of extract-air heat returned to the supply air (0–1) */
+  heatRecovery: number
+  /** fan electricity per unit of airflow, W per m³/h (mechanical systems) */
+  specificFanPower: number
+}
+
 export interface BuildingSettings {
   /** W/(m²·K) — top of rooms with no room above */
   roofU: number
@@ -104,8 +119,9 @@ export interface BuildingSettings {
   floorU: number
   /** W/(m²·K) — between a room and the room directly above/below it */
   interFloorU: number
-  /** air changes per hour (infiltration + ventilation) */
-  airChanges: number
+  /** uncontrolled air leakage, air changes per hour */
+  infiltration: number
+  ventilation: VentilationSettings
   /** effective internal heat capacity, kJ/(m²·K) of floor area (ISO 13790 classes) */
   thermalMass: number
   /** internal heat gains from people/appliances, W/m² */
@@ -130,10 +146,18 @@ export interface SimulationSettings {
   electricityPrice: number
   /** €/kWh (gas, by energy content) */
   gasPrice: number
+  /** site latitude, degrees north */
+  latitude: number
+  /** compass rotation of the plan: degrees clockwise from "up" to north */
+  northAngle: number
+  /** month the run starts in (1–12), sets the sun's path */
+  month: number
+  /** average cloud cover (0 clear – 1 overcast) */
+  cloudCover: number
 }
 
 export interface House {
-  version: 2
+  version: 3
   name: string
   levels: Level[]
   walls: Wall[]

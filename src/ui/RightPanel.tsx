@@ -1,9 +1,10 @@
 import { AlertTriangle, AppWindow, DoorOpen, Flame, Heater, Info, Layers, PenLine, Plus, Trash2 } from 'lucide-react'
 import { useActiveLevel, useStore } from '../store/useStore'
 import { useSimulation, useTimeIndex } from '../store/useSimulation'
-import { DOOR_PRESETS, THERMAL_MASS_PRESETS, WALL_PRESETS, WINDOW_PRESETS } from '../model/defaults'
+import { DOOR_PRESETS, THERMAL_MASS_PRESETS, VENTILATION_PRESETS, WALL_PRESETS, WINDOW_PRESETS } from '../model/defaults'
 import { add, clampOpeningOffset, scale, sub, wallLength } from '../model/geometry'
-import type { HeatSource, Opening, Radiator, Wall } from '../model/types'
+import { compassLabel, planAzimuth } from '../sim/solar'
+import type { HeatSource, Opening, Radiator, VentilationType, Wall } from '../model/types'
 import { heatPumpCOP, boilerEfficiency, flowTemperature, radiatorOutput } from '../sim/physics'
 import { NumberField, Section, SelectField, Segmented, TextField } from './controls'
 import { SERIES, tempCSS } from './colors'
@@ -409,8 +410,9 @@ function RoomInspector({ roomKey }: { roomKey: string }) {
     { label: 'Doors', value: loss.doors, color: SERIES[2] },
     { label: 'Roof', value: loss.roof, color: SERIES[3] },
     { label: 'Floor', value: loss.floor, color: SERIES[4] },
-    { label: 'Ventilation', value: loss.ventilation, color: SERIES[5] },
-    { label: 'To cooler rooms', value: Math.max(0, loss.neighbors), color: SERIES[6] },
+    { label: 'Infiltration', value: loss.infiltration, color: SERIES[5] },
+    { label: 'Ventilation', value: loss.ventilation, color: SERIES[6] },
+    { label: 'To cooler rooms', value: Math.max(0, loss.neighbors), color: SERIES[7] },
   ].filter((p) => p.value > 0.5)
   const levelName = house.levels.find((l) => l.id === room.levelId)?.name
   const total = Math.max(1, loss.total)
@@ -467,12 +469,17 @@ function RoomInspector({ roomKey }: { roomKey: string }) {
             </div>
           ))}
         </dl>
-        <p className="muted small">At {house.simulation.outsideMean} °C outside (daily mean) and {room.setpoint} °C inside.</p>
+        <p className="muted small">
+          At {house.simulation.outsideMean} °C outside (daily mean) and {room.setpoint} °C inside.
+          {loss.recovered > 0.5 && ` Heat recovery keeps ${fmtW(loss.recovered)} in.`}
+        </p>
       </Section>
       <Section title="Heating">
         <dl className="kv">
           <dt>Radiators</dt>
           <dd>{room.radiatorIds.length}</dd>
+          <dt>Solar gains, average</dt>
+          <dd>{fmtW(sim.solarByRoom[i] ?? 0)}</dd>
           <dt>Radiator capacity</dt>
           <dd className={ok ? '' : 'text-warn'}>
             {fmtW(loss.radiatorCapacity)} {ok ? '' : '· undersized'}
@@ -517,17 +524,8 @@ function BuildingTab() {
           hint="Ceiling/floor between a room and the room above it"
           onChange={(v) => update({ interFloorU: v })}
         />
-        <NumberField
-          label="Air changes"
-          value={b.airChanges}
-          step={0.05}
-          min={0}
-          max={5}
-          unit="1/h"
-          hint="Infiltration + ventilation air changes per hour"
-          onChange={(v) => update({ airChanges: v })}
-        />
       </Section>
+      <VentilationSection />
       <Section title="Thermal behaviour">
         <SelectField
           label="Thermal mass"
@@ -579,6 +577,7 @@ function ClimateTab() {
         />
         <NumberField label="Ground temperature" value={s.groundTemp} step={0.5} min={-5} max={20} unit="°C" onChange={(v) => update({ groundTemp: v })} />
       </Section>
+      <SiteSection />
       <Section title="Indoor">
         <NumberField
           label="Thermostat setpoint"
@@ -609,9 +608,11 @@ function OpeningInspector({ opening, wall }: { opening: Opening; wall: Wall }) {
   const s = useStore((st) => st.house.simulation)
   const level = useStore((st) => st.house.levels.find((l) => l.id === wall.levelId))
   const isWindow = opening.kind === 'window'
-  const presets = isWindow ? WINDOW_PRESETS : DOOR_PRESETS
-  const preset = presets.findIndex((p) => p.uValue === opening.uValue)
+  const presets: { label: string; uValue: number; gValue?: number }[] = isWindow ? WINDOW_PRESETS : DOOR_PRESETS
+  const preset = presets.findIndex((p) => p.uValue === opening.uValue && (p.gValue === undefined || p.gValue === opening.gValue))
   const contact = sim.zones.rooms.flatMap((r) => r.exterior.filter((c) => c.id === opening.id).map((c) => ({ room: r, c })))[0]
+  const solarAvg = sim.solarByWindow[opening.id]
+  const facing = contact?.c.outward ? compassLabel(planAzimuth(contact.c.outward, s.northAngle)) : null
   const patch = (p: Partial<Opening>) => update(opening.id, p)
   const maxHeight = (level?.height ?? 2.7) - opening.sill
   const L = wallLength(wall)
@@ -656,9 +657,24 @@ function OpeningInspector({ opening, wall }: { opening: Opening; wall: Wall }) {
           label="Preset"
           value={preset}
           options={[{ value: -1, label: 'Custom' }, ...presets.map((p, i) => ({ value: i, label: p.label }))]}
-          onChange={(i) => i >= 0 && patch({ uValue: presets[i].uValue })}
+          onChange={(i) => {
+            if (i < 0) return
+            const p = presets[i]
+            patch(p.gValue !== undefined ? { uValue: p.uValue, gValue: p.gValue } : { uValue: p.uValue })
+          }}
         />
         <NumberField label="U-value" value={opening.uValue} step={0.05} min={0.3} max={7} unit="W/m²K" onChange={(v) => patch({ uValue: v })} />
+        {isWindow && (
+          <NumberField
+            label="g-value"
+            value={opening.gValue}
+            step={0.05}
+            min={0}
+            max={0.9}
+            hint="Share of the sun's energy hitting the glass that ends up inside (0.5–0.6 for modern double/triple glazing)"
+            onChange={(v) => patch({ gValue: v })}
+          />
+        )}
       </Section>
       <Section title="Heat loss">
         <dl className="kv">
@@ -672,6 +688,14 @@ function OpeningInspector({ opening, wall }: { opening: Opening; wall: Wall }) {
               <dd>{fmtW(contact.c.area * contact.c.uValue * (contact.room.setpoint - s.outsideMean))}</dd>
               <dt>vs. same area of wall</dt>
               <dd>{fmtW(contact.c.area * wall.uValue * (contact.room.setpoint - s.outsideMean))}</dd>
+              {isWindow && (
+                <>
+                  <dt>Faces</dt>
+                  <dd>{facing}</dd>
+                  <dt>Solar gain, average</dt>
+                  <dd>{solarAvg !== undefined ? fmtW(solarAvg) : '—'}</dd>
+                </>
+              )}
             </>
           ) : (
             <>
@@ -727,6 +751,133 @@ function FloorsSection() {
           </button>
         </div>
       ))}
+    </Section>
+  )
+}
+
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+
+function SiteSection() {
+  const s = useStore((st) => st.house.simulation)
+  const update = useStore((st) => st.updateSimulation)
+  return (
+    <Section title="Sun & site">
+      <SelectField label="Month" value={s.month} options={MONTHS.map((m, i) => ({ value: i + 1, label: m }))} onChange={(month) => update({ month })} />
+      <NumberField
+        label="Cloud cover"
+        value={s.cloudCover * 100}
+        step={5}
+        min={0}
+        max={100}
+        unit="%"
+        hint="0 % is a clear sky, 100 % fully overcast (no direct sun)"
+        onChange={(v) => update({ cloudCover: v / 100 })}
+      />
+      <NumberField label="Latitude" value={s.latitude} step={1} min={-66} max={66} unit="°N" onChange={(v) => update({ latitude: v })} />
+      <NumberField
+        label="North direction"
+        value={s.northAngle}
+        step={15}
+        min={-180}
+        max={180}
+        unit="°"
+        hint="Rotate the compass: 0° means north is up in plan view, 90° means north points right"
+        onChange={(v) => update({ northAngle: v })}
+      />
+    </Section>
+  )
+}
+
+const VENT_LABELS: Record<VentilationType, string> = { natural: 'Natural', exhaust: 'Exhaust', balanced: 'Heat recovery' }
+
+function VentilationSection() {
+  const b = useStore((s) => s.house.building)
+  const update = useStore((s) => s.updateBuilding)
+  const sim = useSimulation()
+  const s = useStore((st) => st.house.simulation)
+  const v = b.ventilation
+  const setVent = (patch: Partial<typeof v>) => update({ ventilation: { ...v, ...patch } })
+  const volume = sim.zones.rooms.reduce((a, r) => a + r.volume, 0)
+  const t = sim.lossTotals
+  return (
+    <Section title="Ventilation">
+      <NumberField
+        label="Infiltration"
+        value={b.infiltration}
+        step={0.05}
+        min={0}
+        max={3}
+        unit="1/h"
+        hint="Uncontrolled air leakage through cracks and joints, air changes per hour. Airtight new builds ~0.1, older homes 0.5–1"
+        onChange={(x) => update({ infiltration: x })}
+      />
+      <Segmented
+        size="sm"
+        value={v.type}
+        onChange={(type) => setVent({ type, ...VENTILATION_PRESETS[type] })}
+        options={(Object.keys(VENT_LABELS) as VentilationType[]).map((k) => ({
+          value: k,
+          label: VENT_LABELS[k],
+          title:
+            k === 'natural'
+              ? 'Trickle vents and grilles, no fans'
+              : k === 'exhaust'
+                ? 'Mechanical extract, fresh air through vents'
+                : 'Balanced supply and extract with a heat exchanger (MVHR)',
+        }))}
+      />
+      <NumberField
+        label="Ventilation rate"
+        value={v.rate}
+        step={0.05}
+        min={0}
+        max={3}
+        unit="1/h"
+        hint={`Designed fresh-air rate. ${Math.round(v.rate * volume)} m³/h for this house`}
+        onChange={(rate) => setVent({ rate })}
+      />
+      {v.type === 'balanced' && (
+        <NumberField
+          label="Heat recovery"
+          value={v.heatRecovery * 100}
+          step={1}
+          min={0}
+          max={98}
+          unit="%"
+          hint="Share of the extract air's heat passed to incoming air"
+          onChange={(x) => setVent({ heatRecovery: x / 100 })}
+        />
+      )}
+      {v.type !== 'natural' && (
+        <NumberField
+          label="Fan power"
+          value={v.specificFanPower}
+          step={0.05}
+          min={0}
+          max={2}
+          unit="W/(m³/h)"
+          hint="Electricity per unit of airflow (all fans together)"
+          onChange={(specificFanPower) => setVent({ specificFanPower })}
+        />
+      )}
+      <dl className="kv">
+        <dt>Airflow</dt>
+        <dd>{Math.round((b.infiltration + v.rate) * volume)} m³/h</dd>
+        <dt>Air heat loss at {s.outsideMean} °C</dt>
+        <dd>{fmtW(t.infiltration + t.ventilation)}</dd>
+        {t.recovered > 0.5 && (
+          <>
+            <dt>Recovered</dt>
+            <dd>{fmtW(t.recovered)}</dd>
+          </>
+        )}
+        {sim.fanPower > 0 && (
+          <>
+            <dt>Fans</dt>
+            <dd>{fmtW(sim.fanPower)}</dd>
+          </>
+        )}
+      </dl>
     </Section>
   )
 }

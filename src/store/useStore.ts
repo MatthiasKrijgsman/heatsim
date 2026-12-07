@@ -104,9 +104,15 @@ function loadInitial(): House {
   return sampleHouse()
 }
 
-type AnyHouse = Partial<House> & { version?: number; building?: Partial<BuildingSettings> & { wallHeight?: number } }
+type AnyHouse = Omit<Partial<House>, 'building'> & {
+  version?: number
+  building?: Partial<BuildingSettings> & { wallHeight?: number; airChanges?: number }
+}
 
-/** Bring older saves up to the current model (v1 had a single storey and no openings). */
+/**
+ * Bring older saves up to the current model.
+ * v1: single storey, no openings. v2: one air-change rate, no sun/site, no window g-values.
+ */
 export function normalize(input: AnyHouse): House {
   const base = emptyHouse()
   let levels = input.levels?.length ? input.levels : undefined
@@ -118,21 +124,29 @@ export function normalize(input: AnyHouse): House {
   }
   const known = new Set(levels.map((l) => l.id))
   const lvl = (id?: string) => (id && known.has(id) ? id : fallbackLevel!)
-  const { wallHeight: _legacy, ...building } = input.building ?? {}
+  const legacy: NonNullable<AnyHouse['building']> = input.building ?? {}
+  const { wallHeight: _legacy, airChanges, ...building } = legacy
   void _legacy
+  if (airChanges !== undefined && building.infiltration === undefined) {
+    // Old single rate covered leakage and ventilation together.
+    building.infiltration = Math.min(0.3, airChanges)
+    building.ventilation = { ...base.building.ventilation, type: 'natural', rate: Math.max(0, airChanges - building.infiltration) }
+  }
   const walls = (input.walls ?? []).map((w) => ({ ...w, levelId: lvl(w.levelId) }))
   const wallIds = new Set(walls.map((w) => w.id))
   return {
     ...base,
     name: input.name ?? base.name,
-    version: 2,
+    version: 3,
     levels,
     walls,
-    openings: (input.openings ?? []).filter((o) => wallIds.has(o.wallId)),
+    openings: (input.openings ?? [])
+      .filter((o) => wallIds.has(o.wallId))
+      .map((o) => ({ ...o, gValue: o.gValue ?? (o.kind === 'window' ? 0.6 : 0) })),
     radiators: (input.radiators ?? []).map((r) => ({ ...r, levelId: lvl(r.levelId) })),
     heatSources: (input.heatSources ?? []).map((s) => ({ ...makeHeatSource(lvl(s.levelId), s.position, s.type), ...s, levelId: lvl(s.levelId) })),
     roomTags: (input.roomTags ?? []).map((t) => ({ ...t, levelId: lvl(t.levelId) })),
-    building: { ...base.building, ...building },
+    building: { ...base.building, ...building, ventilation: { ...base.building.ventilation, ...building.ventilation } },
     simulation: { ...base.simulation, ...input.simulation },
   }
 }
