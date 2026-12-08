@@ -177,6 +177,39 @@ export interface RoofSection {
   eaves: number
   /** slope: heated attic under this roof; ceiling: insulated ceiling with a cold loft */
   insulation: 'slope' | 'ceiling'
+  /** settings for the walls closing the roof: gable triangles at either end (a, b) and a shed roof's tall wall (high) */
+  ends?: Partial<Record<RoofEndKey, RoofEndWall>>
+}
+
+/** a: gable end at the start of the ridge, b: at its end, high: the tall wall under a shed roof's high side */
+export type RoofEndKey = 'a' | 'b' | 'high'
+
+export interface RoofEndWall {
+  exposure: Boundary
+  /** W/(m²·K); when unset the gable matches the average outer wall of the floor below */
+  uValue?: number
+}
+
+/** A rectangular block of PV modules lying on one face of a roof section. */
+export interface PvArray {
+  id: string
+  roofId: string
+  /** which face of the roof section (see roofFaces) */
+  face: number
+  /** lower-left corner of the array in the face's own coordinates (along the eaves, up the slope), metres */
+  u: number
+  v: number
+  cols: number
+  rows: number
+  /** module long side up the slope (portrait) or along the eaves (landscape) */
+  portrait: boolean
+  /** peak power per module, W */
+  moduleWp: number
+  /** inverter, wiring, soiling and mismatch losses (0–1) */
+  losses: number
+  /** flat roofs: mounting tilt (degrees) and which roof edge the panels face (0–3) */
+  flatTilt: number
+  flatFacing: number
 }
 
 export interface BuildingSettings {
@@ -244,6 +277,10 @@ export interface SimulationSettings {
   electricityCo2: number
   /** kg CO₂ per m³ of natural gas burned */
   gasCo2PerM3: number
+  /** € received per kWh of PV electricity exported to the grid */
+  feedInPrice: number
+  /** household electricity use apart from heating (lighting, appliances), kWh per year */
+  householdKwh: number
   /** what drives the Year view: typical climate profile or loaded real weather */
   climateSource: 'profile' | 'weather'
   /** real hourly weather (imported EPW file or downloaded), if loaded */
@@ -292,11 +329,12 @@ export interface House {
   heatSources: HeatSource[]
   roomTags: RoomTag[]
   roofs: RoofSection[]
+  pvArrays: PvArray[]
   building: BuildingSettings
   simulation: SimulationSettings
 }
 
-export type ObjectKind = 'wall' | 'opening' | 'radiator' | 'heatSource' | 'room' | 'roof'
+export type ObjectKind = 'wall' | 'opening' | 'radiator' | 'heatSource' | 'room' | 'roof' | 'roofEnd' | 'pv'
 
 export interface Selection {
   kind: ObjectKind

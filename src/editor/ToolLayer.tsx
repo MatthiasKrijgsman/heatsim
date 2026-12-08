@@ -21,8 +21,9 @@ import { moveJoint, useStore } from '../store/useStore'
 import { ACCENT, WARM } from '../ui/colors'
 import { DRAG_THRESHOLD, endDrag, useDrag } from './drag'
 import { HeatSourceMesh, OpeningMesh, RadiatorMesh } from './Objects'
-import { RoofSectionMesh } from './Roof'
-import { makeRoofSection, normRect, sectionShape } from '../model/roof'
+import { RoofSectionMesh, usePvHover } from './Roof'
+import { faceCoords, pvLayout, roofGeometry } from '../model/roofGeometry'
+import { makeRoofSection, normRect, roofShapes, sectionShape } from '../model/roof'
 import type { House } from '../model/types'
 import { useActiveLevelView, useLevelBelow } from './display'
 
@@ -84,6 +85,7 @@ export function ToolLayer() {
     setRectStart(null)
     setCursor(null)
     setGround(null)
+    usePvHover.setState({ hover: null })
   }, [tool, levelId])
 
   useEffect(() => {
@@ -127,8 +129,38 @@ export function ToolLayer() {
       return snapPoint(p, ws, st.gridSize, { free, from })
     }
 
+    /** PV arrays slide over their own roof face: intersect the pointer ray with that face's plane. */
+    const facePlane = new THREE.Plane()
+    const dragPv = (e: PointerEvent, drag: NonNullable<ReturnType<typeof useDrag.getState>['drag']>) => {
+      const st = useStore.getState()
+      const h0 = st.gestureStart ?? st.house
+      const a0 = h0.pvArrays.find((a) => a.id === drag.target.id)
+      const sh = a0 && roofShapes(h0).find((r) => r.id === a0.roofId)
+      const f = sh && roofGeometry(sh).faces[a0.face]
+      if (!a0 || !f) return
+      const rect = el.getBoundingClientRect()
+      ndc.set(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1)
+      raycaster.setFromCamera(ndc, camera)
+      facePlane.setFromNormalAndCoplanarPoint(new THREE.Vector3(...f.normal), new THREE.Vector3(...f.origin))
+      if (!raycaster.ray.intersectPlane(facePlane, hit)) return
+      const [u, v] = faceCoords(f, [hit.x, hit.y, hit.z])
+      if (!drag.origin) {
+        if (Math.hypot(e.clientX - drag.screen.x, e.clientY - drag.screen.y) < DRAG_THRESHOLD) return
+        // Remember where on the array it was grabbed (face coordinates).
+        useDrag.setState({ drag: { ...drag, origin: { x: u - a0.u, y: v - a0.v } } })
+        return
+      }
+      const nu = u - drag.origin.x
+      const nv = v - drag.origin.y
+      // Store the clamped position so the array can't be parked off the face.
+      const l = pvLayout({ ...a0, u: nu, v: nv }, f)
+      st.updateGesture((h) => ({ ...h, pvArrays: h.pvArrays.map((a) => (a.id === a0.id ? { ...a, u: l.u, v: l.v } : a)) }))
+    }
+
     const onMove = (e: PointerEvent) => {
       shift.current = e.shiftKey
+      const pending = useDrag.getState().drag
+      if (pending?.target.kind === 'pv') return dragPv(e, pending)
       const p = groundAt(e)
       if (!p) return
       const drag = useDrag.getState().drag

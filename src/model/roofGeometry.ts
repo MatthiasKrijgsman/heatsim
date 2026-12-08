@@ -1,0 +1,251 @@
+import type { PvArray, RoofEndKey, Vec2 } from './types'
+import type { RoofShape } from './roof'
+
+/**
+ * Explicit geometry of a roof section: its faces (for drawing, placing PV
+ * and computing panel orientation) and the walls that close it (gable
+ * triangles, a shed roof's tall wall). World coordinates: [x, y, z] with y up
+ * and z = plan y.
+ */
+
+export type V3 = [number, number, number]
+
+const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+const add = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+const mul = (a: V3, s: number): V3 => [a[0] * s, a[1] * s, a[2] * s]
+const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+const norm = (a: V3): V3 => {
+  const l = Math.hypot(a[0], a[1], a[2]) || 1
+  return [a[0] / l, a[1] / l, a[2] / l]
+}
+
+export interface RoofFace {
+  index: number
+  /** polygon in world space (convex, counter-clockwise seen from above the face) */
+  poly: V3[]
+  /** first eaves corner; u runs along the eaves, v up the slope */
+  origin: V3
+  uDir: V3
+  vDir: V3
+  normal: V3
+  /** polygon in face coordinates */
+  poly2: [number, number][]
+  width: number
+  height: number
+  /** slope angle, radians (0 for flat) */
+  tilt: number
+  flat: boolean
+}
+
+export interface RoofEnd {
+  key: RoofEndKey
+  poly: V3[]
+  /** m² */
+  area: number
+}
+
+export interface RoofGeometry {
+  faces: RoofFace[]
+  ends: RoofEnd[]
+  /** extra closed surfaces (edges of a flat roof slab), drawn but not used for PV */
+  trim: V3[][]
+}
+
+function face(index: number, poly: V3[], flat = false): RoofFace {
+  const origin = poly[0]
+  const uDir = norm(sub(poly[1], poly[0]))
+  let normal = norm(cross(sub(poly[1], poly[0]), sub(poly[poly.length - 1], poly[0])))
+  if (normal[1] < 0) normal = mul(normal, -1)
+  let vDir = norm(cross(normal, uDir))
+  // v should point from the eaves into the face.
+  const far = poly.reduce((best, p) => (dot(sub(p, origin), vDir) ** 2 > dot(sub(best, origin), vDir) ** 2 ? p : best), poly[0])
+  if (dot(sub(far, origin), vDir) < 0) vDir = mul(vDir, -1)
+  const poly2 = poly.map((p) => [dot(sub(p, origin), uDir), dot(sub(p, origin), vDir)] as [number, number])
+  const us = poly2.map((p) => p[0])
+  const vs = poly2.map((p) => p[1])
+  return {
+    index,
+    poly,
+    origin,
+    uDir,
+    vDir,
+    normal,
+    poly2,
+    width: Math.max(...us) - Math.min(0, ...us),
+    height: Math.max(...vs),
+    tilt: flat ? 0 : Math.acos(Math.min(1, Math.max(-1, normal[1]))),
+    flat,
+  }
+}
+
+function polyArea(poly: V3[]): number {
+  let a: V3 = [0, 0, 0]
+  for (let i = 1; i < poly.length - 1; i++) a = add(a, cross(sub(poly[i], poly[0]), sub(poly[i + 1], poly[0])))
+  return Math.hypot(a[0], a[1], a[2]) / 2
+}
+
+export function roofGeometry(r: RoofShape): RoofGeometry {
+  const e = r.eaves
+  const t = Math.tan(r.pitch)
+  const [u0, u1, v0, v1] = r.ridgeAlongX ? [r.x0, r.x1, r.y0, r.y1] : [r.y0, r.y1, r.x0, r.x1]
+  const W = (u: number, v: number, h: number): V3 => (r.ridgeAlongX ? [u, r.baseY + h, v] : [v, r.baseY + h, u])
+  const low = -e * t
+  const faces: RoofFace[] = []
+  const ends: RoofEnd[] = []
+  const trim: V3[][] = []
+  const end = (key: RoofEndKey, poly: V3[]) => ends.push({ key, poly, area: polyArea(poly) })
+
+  if (r.type === 'flat') {
+    const th = 0.22
+    const A = W(u0 - e, v0 - e, th), B = W(u1 + e, v0 - e, th), C = W(u1 + e, v1 + e, th), D = W(u0 - e, v1 + e, th)
+    const a = W(u0 - e, v0 - e, 0), b = W(u1 + e, v0 - e, 0), c = W(u1 + e, v1 + e, 0), d = W(u0 - e, v1 + e, 0)
+    faces.push(face(0, [A, B, C, D], true))
+    trim.push([a, b, B, A], [b, c, C, B], [c, d, D, C], [d, a, A, D])
+  } else if (r.type === 'gable') {
+    const vc = (v0 + v1) / 2
+    faces.push(face(0, [W(u0 - e, v0 - e, low), W(u1 + e, v0 - e, low), W(u1 + e, vc, r.rise), W(u0 - e, vc, r.rise)]))
+    faces.push(face(1, [W(u1 + e, v1 + e, low), W(u0 - e, v1 + e, low), W(u0 - e, vc, r.rise), W(u1 + e, vc, r.rise)]))
+    end('a', [W(u0, v0, 0), W(u0, v1, 0), W(u0, vc, r.rise)])
+    end('b', [W(u1, v1, 0), W(u1, v0, 0), W(u1, vc, r.rise)])
+  } else if (r.type === 'shed') {
+    const high = r.rise + e * t
+    faces.push(face(0, [W(u0 - e, v0 - e, low), W(u1 + e, v0 - e, low), W(u1 + e, v1 + e, high), W(u0 - e, v1 + e, high)]))
+    end('a', [W(u0, v0, 0), W(u0, v1, 0), W(u0, v1, r.rise)])
+    end('b', [W(u1, v1, 0), W(u1, v0, 0), W(u1, v1, r.rise)])
+    end('high', [W(u0, v1, 0), W(u1, v1, 0), W(u1, v1, r.rise), W(u0, v1, r.rise)])
+  } else {
+    // Hip: ridge along the longer side, inset by half the shorter side at both ends.
+    const du = u1 - u0
+    const dv = v1 - v0
+    const half = Math.min(du, dv) / 2
+    const c00 = W(u0 - e, v0 - e, low), c10 = W(u1 + e, v0 - e, low), c11 = W(u1 + e, v1 + e, low), c01 = W(u0 - e, v1 + e, low)
+    if (du >= dv) {
+      const vc = (v0 + v1) / 2
+      const ra = W(u0 + half, vc, r.rise), rb = W(u1 - half, vc, r.rise)
+      faces.push(face(0, [c00, c10, rb, ra]), face(1, [c11, c01, ra, rb]), face(2, [c10, c11, rb]), face(3, [c01, c00, ra]))
+    } else {
+      const uc = (u0 + u1) / 2
+      const ra = W(uc, v0 + half, r.rise), rb = W(uc, v1 - half, r.rise)
+      faces.push(face(0, [c10, c11, rb, ra]), face(1, [c01, c00, ra, rb]), face(2, [c00, c10, ra]), face(3, [c11, c01, rb]))
+    }
+  }
+  return { faces, ends, trim }
+}
+
+/* ---------------- PV ---------------- */
+
+/** A typical ~430 Wp module (portrait size), metres. */
+export const MODULE = { long: 1.722, short: 1.134, thick: 0.035, gap: 0.02 }
+
+export interface PvModule {
+  center: V3
+  /** right, up (along the module), normal */
+  basis: [V3, V3, V3]
+  w: number
+  h: number
+}
+
+export interface PvLayout {
+  modules: PvModule[]
+  /** footprint of the array in face coordinates (after clamping) */
+  u: number
+  v: number
+  du: number
+  dv: number
+  kwp: number
+  /** panel tilt from horizontal, radians */
+  tilt: number
+  /** plan direction the panels face (horizontal part of their normal), unit */
+  facing: Vec2
+  /** every module lies within the face */
+  fits: boolean
+}
+
+function inPoly(poly: [number, number][], u: number, v: number): boolean {
+  let inside = false
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [ui, vi] = poly[i]
+    const [uj, vj] = poly[j]
+    if (vi > v !== vj > v && u < ((uj - ui) * (v - vi)) / (vj - vi) + ui) inside = !inside
+  }
+  return inside
+}
+
+/** Size of the array's footprint on the face, metres. */
+export function pvFootprint(a: Pick<PvArray, 'cols' | 'rows' | 'portrait' | 'flatTilt' | 'flatFacing'>, flat: boolean) {
+  const w = a.portrait ? MODULE.short : MODULE.long // along the rows
+  const h = a.portrait ? MODULE.long : MODULE.short // up the module
+  if (!flat) return { du: a.cols * (w + MODULE.gap), dv: a.rows * (h + MODULE.gap), w, h }
+  // Tilted rows on a flat roof, spaced so one row doesn't shade the next too much.
+  const t = (a.flatTilt * Math.PI) / 180
+  const pitch = h * Math.cos(t) + h * Math.sin(t) * 1.6 + 0.1
+  const along = a.cols * (w + MODULE.gap)
+  const across = a.rows * pitch
+  const alongU = a.flatFacing % 2 === 0 // facing ±v: rows run along u
+  return { du: alongU ? along : across, dv: alongU ? across : along, w, h, pitch }
+}
+
+export function pvLayout(a: PvArray, f: RoofFace): PvLayout {
+  const fp = pvFootprint(a, f.flat)
+  const minU = Math.min(...f.poly2.map((p) => p[0]))
+  const maxU = Math.max(...f.poly2.map((p) => p[0]))
+  const u = Math.max(minU, Math.min(maxU - fp.du, a.u))
+  const v = Math.max(0, Math.min(f.height - fp.dv, a.v))
+  const at = (pu: number, pv: number, lift: number): V3 => add(add(add(f.origin, mul(f.uDir, pu)), mul(f.vDir, pv)), mul(f.normal, lift))
+  const modules: PvModule[] = []
+  let fits = true
+  let tilt = f.tilt
+  let facing: Vec2
+  if (!f.flat) {
+    for (let r = 0; r < a.rows; r++)
+      for (let c = 0; c < a.cols; c++) {
+        const cu = u + (c + 0.5) * (fp.w + MODULE.gap)
+        const cv = v + (r + 0.5) * (fp.h + MODULE.gap)
+        for (const [du, dv] of [[-fp.w / 2, -fp.h / 2], [fp.w / 2, -fp.h / 2], [fp.w / 2, fp.h / 2], [-fp.w / 2, fp.h / 2]])
+          if (!inPoly(f.poly2, cu + du, cv + dv)) fits = false
+        // Rotation needs a right-handed basis; the module is symmetric, so its third axis may point either way.
+        modules.push({ center: at(cu, cv, 0.08), basis: [f.uDir, f.vDir, cross(f.uDir, f.vDir)], w: fp.w, h: fp.h })
+      }
+    const hz = Math.hypot(f.normal[0], f.normal[2]) || 1
+    facing = { x: f.normal[0] / hz, y: f.normal[2] / hz }
+  } else {
+    // Flat roof: tilted rows facing one of the roof's four edge directions.
+    tilt = (a.flatTilt * Math.PI) / 180
+    const dirs: V3[] = [mul(f.vDir, -1), f.uDir, f.vDir, mul(f.uDir, -1)] // face toward −v, +u, +v, −u
+    const face3 = dirs[((a.flatFacing % 4) + 4) % 4]
+    const up: V3 = [0, 1, 0]
+    let row = norm(cross(up, face3)) // along the row
+    const slope = norm(add(mul(face3, -Math.cos(tilt)), mul(up, Math.sin(tilt)))) // up the panel
+    let normal = norm(cross(row, slope))
+    // Keep a right-handed basis with the normal pointing up.
+    if (normal[1] < 0) {
+      row = mul(row, -1)
+      normal = mul(normal, -1)
+    }
+    const pitch = fp.pitch!
+    // Footprint corner on the face → first row at the front (the facing side).
+    const corner = at(u, v, 0)
+    const alongU = a.flatFacing % 2 === 0
+    const frontOffset = (k: number) => (alongU ? (a.flatFacing === 0 ? k : fp.dv - k) : a.flatFacing === 1 ? fp.du - k : k)
+    for (let r = 0; r < a.rows; r++)
+      for (let c = 0; c < a.cols; c++) {
+        const alongPos = (c + 0.5) * (fp.w + MODULE.gap)
+        const acrossPos = frontOffset(r * pitch + (fp.h * Math.cos(tilt)) / 2)
+        const pu = alongU ? alongPos : acrossPos
+        const pv = alongU ? acrossPos : alongPos
+        const base = add(corner, add(mul(f.uDir, pu), mul(f.vDir, pv)))
+        const center = add(base, mul([0, 1, 0], 0.12 + (fp.h * Math.sin(tilt)) / 2))
+        modules.push({ center, basis: [row, slope, normal], w: fp.w, h: fp.h })
+      }
+    facing = { x: face3[0], y: face3[2] }
+  }
+  const kwp = (a.cols * a.rows * a.moduleWp) / 1000
+  return { modules, u, v, du: fp.du, dv: fp.dv, kwp, tilt, facing, fits }
+}
+
+/** Face coordinates of a world point on a face's plane. */
+export function faceCoords(f: RoofFace, p: V3): [number, number] {
+  const d = sub(p, f.origin)
+  return [dot(d, f.uDir), dot(d, f.vDir)]
+}

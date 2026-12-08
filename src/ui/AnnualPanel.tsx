@@ -153,6 +153,21 @@ function AnnualResults({ r }: { r: AnnualResult }) {
           tone={t.overheat > 300 ? 'warn' : undefined}
           sub={t.underheated > 0 ? `${Math.round(t.underheated)} h too cold (comfort hours)` : 'Never too cold in comfort hours'}
         />
+        {t.pvKwp > 0 && (
+          <>
+            <Stat
+              label="Solar power (PV)"
+              value={kwh(t.pv).split(' ')[0]}
+              unit={kwh(t.pv).split(' ')[1]}
+              sub={`${t.pvKwp.toFixed(1)} kWp · ${Math.round(t.pv / t.pvKwp)} kWh/kWp`}
+            />
+            <Stat
+              label="PV savings"
+              value={`€${Math.round(t.pvSavings).toLocaleString()}`}
+              sub={`${Math.round(t.pvHeating).toLocaleString()} kWh to heating${t.heatingElec > 0 ? ` (${Math.round((t.pvHeating / t.heatingElec) * 100)}%)` : ''} · ${Math.round(t.pvExport).toLocaleString()} exported`}
+            />
+          </>
+        )}
       </div>
       <div className="dock__chart">
         <AnnualCharts r={r} chart={chart} setChart={setChart} />
@@ -169,6 +184,7 @@ function AnnualCharts({ r, chart, setChart }: { r: AnnualResult; chart: AnnualCh
       { id: 'heat', label: 'Heat delivered', color: SERIES[1], values: r.monthly.map((m) => m.heat) },
       { id: 'input', label: gas ? 'Gas used' : 'Electricity used', color: SERIES[0], values: r.monthly.map((m) => m.input + m.fan) },
       { id: 'solar', label: 'Solar gains', color: SERIES[2], values: r.monthly.map((m) => m.solar) },
+      ...(r.totals.pvKwp > 0 ? [{ id: 'pv', label: 'PV output', color: SERIES[3], values: r.monthly.map((m) => m.pv) }] : []),
     ],
     [r, gas],
   )

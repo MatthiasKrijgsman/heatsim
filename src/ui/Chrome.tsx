@@ -1,5 +1,5 @@
 import { useRef } from 'react'
-import { AppWindow, Box, DoorOpen, Download, FilePlus2, Flame, Grid2x2, Heater, Home, MousePointer2, PenLine, Redo2, Square, Undo2, Upload } from 'lucide-react'
+import { AppWindow, SolarPanel, Box, DoorOpen, Download, FilePlus2, Flame, Grid2x2, Heater, Home, MousePointer2, PenLine, Redo2, Square, Undo2, Upload } from 'lucide-react'
 import { useStore, type Tool } from '../store/useStore'
 import type { House } from '../model/types'
 import { IconButton, Segmented } from './controls'
@@ -14,6 +14,7 @@ export const TOOLS: { id: Tool; label: string; key: string; icon: React.ReactNod
   { id: 'radiator', label: 'Place radiator', key: 'A', icon: <Heater size={17} /> },
   { id: 'heatSource', label: 'Place heat source', key: 'H', icon: <Flame size={17} /> },
   { id: 'roof', label: 'Draw roof section', key: 'F', icon: <RoofIcon size={17} /> },
+  { id: 'pv', label: 'Place solar panels', key: 'S', icon: <SolarPanel size={17} /> },
 ]
 
 export function TopBar() {

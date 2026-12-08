@@ -28,10 +28,12 @@ function hintFor(tool: string, chain: number, rectStart: boolean, view: string, 
       return rectStart
         ? 'Click the opposite corner · Esc to cancel'
         : 'Click two corners to draw a roof section · snaps to wall corners · overlapping sections make L-shapes'
+    case 'pv':
+      return 'Hover a roof face to place solar panels on it · click to place · red means it hangs over the edge'
     case 'heatSource':
       return 'Click inside a room to place the heat source'
     default:
-      if (editRoof) return 'Editing the roof · click a section to select, drag to move, drag corners to resize · F to draw · Esc to leave'
+      if (editRoof) return 'Editing the roof · select sections, gable walls or panels · drag to move · F draws a section, S places panels · Esc to leave'
       return view === 'plan'
         ? 'Click to select · drag selected walls, corners, radiators and the heat source · drag empty space or middle-drag to pan'
         : 'Click to select · drag objects to move · drag empty space to orbit, middle-drag to pan, scroll to zoom'

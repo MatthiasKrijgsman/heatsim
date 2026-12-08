@@ -18,6 +18,7 @@ npm run dev
 | `A` | Mount a radiator on the wall you hover, on the side the cursor is on |
 | `H` | Place the heat source (heat pump or gas boiler) |
 | `F` | Draw a roof section (enters roof editing) |
+| `S` | Place solar panels on a roof face |
 | Mouse | Left-drag empty space: orbit (3D) or pan (plan) · middle-drag: pan · scroll: zoom |
 | `P` | Toggle 3D / plan view · `PageUp`/`PageDown` switch floor · `Space` play/pause · `⌘Z` / `⇧⌘Z` undo/redo · `⌫` delete |
 
@@ -28,6 +29,10 @@ Rooms are detected automatically from closed walls. Click a room (or its label) 
 **Surroundings (apartments).** In the Building tab, *Surroundings* sets what is below the lowest floor (ground, a heated apartment, an unheated space or outside air) and above the top floor (the roof, a heated apartment or an unheated loft). The *House* and *Apartment* buttons set both at once. Any outer wall can be marked as a party wall to a heated neighbour or as facing an unheated space; select it and use *Other side*. Those neighbour and unheated temperatures are set in the Climate tab.
 
 **Roof.** The roof is drawn in its own layer. Click **Roof** at the top of the floor picker, or use the roof tool (`F`), and click two corners to draw a rectangular roof section. Each section has its own shape (flat, gable, hip, shed), pitch, ridge direction, eaves and insulation (slope = heated attic, ceiling = cold loft), and sits on a chosen floor. Overlapping sections combine into L-shapes, a lower garage roof and so on. Floor area with no section above it counts as a flat roof. Select a section to drag it, resize it by its corner handles, or edit it in the inspector. The Building tab lists all sections and holds the defaults for new ones. Roofs show in 3D with *Full walls*, always while editing the roof, and see-through in plan view. Each section's eaves shade the windows directly below them. Esc leaves roof editing.
+
+**Solar panels (PV).** In roof editing, the solar panel tool (`S`) shows a ghost array on whichever roof face you hover, pitched or flat; click to place it. The ghost turns red if the array would hang over the edge. Drag an array to slide it over its face. Each array has rows × columns, portrait/landscape, module power (Wp) and system losses. Flat roofs add a mounting tilt and which edge the rows face. Output is simulated every step from the plane-of-array irradiance (direct by incidence angle, sky diffuse, ground reflection), using the same sun or real weather. A cell-temperature derate is applied. Solar power covers household use first (*Household use* under Energy prices), then the heat pump and fans; the rest is exported at the feed-in price. Both the 48 h and Year views show generation, the share used for heating, export and savings, plus a PV series in the charts.
+
+**Gable walls.** The gable triangles (and a shed roof's tall wall) can be selected in roof editing like other walls. Set what's on the other side (outside, neighbour, unheated) and their U-value, which by default matches the outer walls below. Each gable counts toward heat loss for the rooms at its end of the roof, when the roof is insulated at the slope.
 
 **Underfloor heating.** Select a room and switch on *Underfloor heating*. Choose a screed (wet) or dry panel system, pipe spacing, floor covering and coverage. A room can have underfloor heating alone or together with radiators. Heated floors show the pipe serpentine itself: cool grey when idle, glowing warm with flowing water when the loop runs. The heat source's *Underfloor max flow* is the mixing valve that caps loop water temperature.
 

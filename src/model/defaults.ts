@@ -10,6 +10,7 @@ import type {
   SimulationSettings,
   FloorCovering,
   UnderfloorSettings,
+  PvArray,
   Vec2,
   Wall,
 } from './types'
@@ -58,6 +59,8 @@ export const DEFAULT_SIMULATION: SimulationSettings = {
   climateOffset: 0,
   electricityCo2: 0.3,
   gasCo2PerM3: 1.78,
+  feedInPrice: 0.05,
+  householdKwh: 2500,
   climateSource: 'profile',
   weather: null,
   scenarioWeather: false,
@@ -102,6 +105,10 @@ export const FLOOR_COVERINGS: { value: FloorCovering; label: string; resistance:
   { value: 'wood', label: 'Wood / laminate', resistance: 0.08 },
   { value: 'carpet', label: 'Carpet', resistance: 0.15 },
 ]
+
+export function makePvArray(roofId: string, face: number, u: number, v: number): PvArray {
+  return { id: uid('p'), roofId, face, u, v, cols: 6, rows: 2, portrait: true, moduleWp: 430, losses: 0.14, flatTilt: 15, flatFacing: 0 }
+}
 
 export const THERMAL_MASS_PRESETS: { label: string; value: number }[] = [
   { label: 'Very light', value: 80 },
@@ -219,6 +226,7 @@ export function sampleHouse(): House {
     { ...makeRadiator(first.id, p(7.5, inset), 0), width: 1.0, ratedOutput: 1400 },
     { ...makeRadiator(first.id, p(10 - inset, 7.2), Math.PI / 2), width: 1.0, height: 0.9, ratedOutput: 2700 },
   ]
+  const mainRoof = sectionOverLevel({ walls }, first.id, building.roof)!
   return {
     version: 5,
     name: 'Sample house',
@@ -227,7 +235,8 @@ export function sampleHouse(): House {
     openings,
     radiators,
     heatSources: [{ ...makeHeatSource(ground.id, p(6.6, 7.3), 'heatpump'), capacity: 8000, flowTemp: 55 }],
-    roofs: [sectionOverLevel({ walls }, first.id, building.roof)!],
+    roofs: [mainRoof],
+    pvArrays: [makePvArray(mainRoof.id, 0, 2.2, 0.6)],
     roomTags: [
       { id: uid('t'), levelId: ground.id, position: p(3, 4), name: 'Living room' },
       { id: uid('t'), levelId: ground.id, position: p(8, 2.25), name: 'Study' },
@@ -253,6 +262,7 @@ export function emptyHouse(): House {
     heatSources: [],
     roomTags: [],
     roofs: [],
+    pvArrays: [],
     building: { ...DEFAULT_BUILDING },
     simulation: { ...DEFAULT_SIMULATION },
   }

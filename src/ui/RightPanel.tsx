@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { AlertTriangle, AppWindow, Check, ClipboardPaste, Copy, DoorOpen, Flame, Heater, Info, Layers, PenLine, Plus, Trash2 } from 'lucide-react'
+import { AlertTriangle, AppWindow, SolarPanel, Check, ClipboardPaste, Copy, DoorOpen, Flame, Heater, Info, Layers, PenLine, Plus, Trash2 } from 'lucide-react'
 import { useActiveLevel, useStore } from '../store/useStore'
 import { useSimulation, useTimeIndex } from '../store/useSimulation'
 import { DEFAULT_UFH, DOOR_PRESETS, FLOOR_COVERINGS, THERMAL_MASS_PRESETS, VENTILATION_PRESETS, WALL_PRESETS, WINDOW_PRESETS } from '../model/defaults'
@@ -9,8 +9,10 @@ import { fmtM3, gasM3, gasPricePerKwh } from '../model/gas'
 import { CLIMATE_PROFILES, typicalMonth } from '../sim/climate'
 import { WeatherCard, WeatherLoader } from './WeatherSection'
 import { eavesFor, normRect, roofShapes, sectionShape } from '../model/roof'
-import type { HeatSource, Opening, Radiator, RoofSection as RoofSectionModel, UnderfloorSettings, VentilationType, Wall } from '../model/types'
-import type { Room } from '../sim/zones'
+import { MODULE, pvLayout, roofGeometry } from '../model/roofGeometry'
+import { useAnnualStore } from '../store/useAnnual'
+import type { HeatSource, Opening, PvArray, Radiator, RoofEndKey, RoofSection as RoofSectionModel, UnderfloorSettings, VentilationType, Wall } from '../model/types'
+import { exteriorWallU, type Room } from '../sim/zones'
 import { heatPumpCOP, boilerEfficiency, flowTemperature, radiatorOutput } from '../sim/physics'
 import { NumberField, Section, SelectField, Segmented, TextField } from './controls'
 import { SERIES, SERIES_OTHER, tempCSS } from './colors'
@@ -65,6 +67,15 @@ function Inspector() {
   if (selection?.kind === 'roof') {
     const r = house.roofs.find((x) => x.id === selection.id)
     if (r) return <RoofInspector section={r} />
+  }
+  if (selection?.kind === 'pv') {
+    const a = house.pvArrays.find((x) => x.id === selection.id)
+    if (a) return <PvInspector array={a} />
+  }
+  if (selection?.kind === 'roofEnd') {
+    const [roofId, key] = selection.id.split(':') as [string, RoofEndKey]
+    const r = house.roofs.find((x) => x.id === roofId)
+    if (r) return <RoofEndInspector section={r} endKey={key} />
   }
   return <Overview />
 }
@@ -134,6 +145,13 @@ function Overview() {
             <span className="list__main">Radiators</span>
             <span className="list__value">{house.radiators.length}</span>
           </div>
+          {house.pvArrays.length > 0 && (
+            <div className="list__row list__row--static">
+              <SolarPanel size={14} className="list__icon" />
+              <span className="list__main">Solar panels</span>
+              <span className="list__value">{sim.pvKwp.toFixed(1)} kWp</span>
+            </div>
+          )}
           <div className="list__row list__row--static">
             <AppWindow size={14} className="list__icon" />
             <span className="list__main">Windows</span>
@@ -728,6 +746,26 @@ function ClimateTab() {
           max={1.5}
           unit="kg/kWh"
           onChange={(v) => update({ electricityCo2: v })}
+        />
+        <NumberField
+          label="Feed-in"
+          value={s.feedInPrice}
+          step={0.01}
+          min={0}
+          max={1}
+          unit="€/kWh"
+          hint="What you get per kWh of solar power exported to the grid"
+          onChange={(v) => update({ feedInPrice: v })}
+        />
+        <NumberField
+          label="Household use"
+          value={s.householdKwh}
+          step={100}
+          min={0}
+          max={20000}
+          unit="kWh/yr"
+          hint="Electricity for lighting and appliances (not heating). Solar power covers this first, then the heat pump"
+          onChange={(v) => update({ householdKwh: v })}
         />
         <NumberField label="Gas CO₂" value={s.gasCo2PerM3} step={0.01} min={0} max={5} unit="kg/m³" onChange={(v) => update({ gasCo2PerM3: v })} />
       </Section>
@@ -1650,5 +1688,169 @@ function RadiatorClipboard({ r }: { r: Radiator }) {
         )}
       </div>
     </div>
+  )
+}
+
+const FACING_LABEL = ['front edge', 'right edge', 'back edge', 'left edge']
+
+/** Inspector for a PV array. */
+function PvInspector({ array }: { array: PvArray }) {
+  const update = useStore((s) => s.updatePv)
+  const del = useStore((s) => s.deleteSelection)
+  const house = useStore((s) => s.house)
+  const sim = useSimulation()
+  const annual = useAnnualStore((s) => (s.house === house ? s.result : null))
+  const shape = roofShapes(house).find((r) => r.id === array.roofId)
+  const face = shape ? roofGeometry(shape).faces[array.face] : undefined
+  if (!face) return <p className="muted pad">This array's roof face no longer exists.</p>
+  const layout = pvLayout(array, face)
+  const patch = (p: Partial<PvArray>) => update(array.id, p)
+  const az = planAzimuth(layout.facing, house.simulation.northAngle)
+  return (
+    <>
+      <InspectorHeader icon={<SolarPanel size={15} />} title="Solar panels" onDelete={del} />
+      <Section title="Modules">
+        <NumberField label="Columns" value={array.cols} step={1} min={1} max={40} onChange={(cols) => patch({ cols: Math.round(cols) })} />
+        <NumberField label="Rows" value={array.rows} step={1} min={1} max={20} onChange={(rows) => patch({ rows: Math.round(rows) })} />
+        <Segmented
+          size="sm"
+          value={array.portrait ? 'portrait' : 'landscape'}
+          onChange={(v) => patch({ portrait: v === 'portrait' })}
+          options={[
+            { value: 'portrait', label: 'Portrait' },
+            { value: 'landscape', label: 'Landscape' },
+          ]}
+        />
+        <NumberField
+          label="Module power"
+          value={array.moduleWp}
+          step={5}
+          min={100}
+          max={800}
+          unit="Wp"
+          hint={`Peak power per module (${MODULE.short.toFixed(2)} × ${MODULE.long.toFixed(2)} m)`}
+          onChange={(moduleWp) => patch({ moduleWp })}
+        />
+        <NumberField
+          label="System losses"
+          value={array.losses * 100}
+          step={1}
+          min={0}
+          max={50}
+          unit="%"
+          hint="Inverter, cabling, soiling and mismatch; 10–15 % is typical"
+          onChange={(v) => patch({ losses: v / 100 })}
+        />
+      </Section>
+      {face.flat && (
+        <Section title="Mounting (flat roof)">
+          <NumberField label="Tilt" value={array.flatTilt} step={5} min={0} max={45} unit="°" onChange={(flatTilt) => patch({ flatTilt })} />
+          <SelectField
+            label="Facing"
+            value={array.flatFacing}
+            options={[0, 1, 2, 3].map((i) => {
+              const d = [
+                { x: -face.vDir[0], y: -face.vDir[2] },
+                { x: face.uDir[0], y: face.uDir[2] },
+                { x: face.vDir[0], y: face.vDir[2] },
+                { x: -face.uDir[0], y: -face.uDir[2] },
+              ][i]
+              return { value: i, label: `${compassLabel(planAzimuth(d, house.simulation.northAngle))} (${FACING_LABEL[i]})` }
+            })}
+            onChange={(flatFacing) => patch({ flatFacing })}
+          />
+        </Section>
+      )}
+      <Section title="Result">
+        <dl className="kv">
+          <dt>Peak power</dt>
+          <dd>{layout.kwp.toFixed(2)} kWp</dd>
+          <dt>Tilt · facing</dt>
+          <dd>
+            {Math.round((layout.tilt * 180) / Math.PI)}° · {compassLabel(az)}
+          </dd>
+          <dt>Area</dt>
+          <dd>{(layout.du * layout.dv).toFixed(1)} m²</dd>
+          {sim.on && (
+            <>
+              <dt>Generation, {house.simulation.durationHours} h run</dt>
+              <dd>{(sim.on.pvByArray[array.id] ?? 0).toFixed(1)} kWh</dd>
+            </>
+          )}
+          {annual && (
+            <>
+              <dt>Generation per year</dt>
+              <dd>
+                {Math.round(annual.pvByArray[array.id] ?? 0).toLocaleString()} kWh · {Math.round((annual.pvByArray[array.id] ?? 0) / Math.max(0.01, layout.kwp))} kWh/kWp
+              </dd>
+            </>
+          )}
+        </dl>
+        {!layout.fits && <p className="small text-warn">Part of the array hangs over the edge of this roof face.</p>}
+        <p className="muted small">Drag the array to move it over its roof face. Yearly figures come from the Year view.</p>
+      </Section>
+    </>
+  )
+}
+
+/** Inspector for a gable triangle or shed wall closing a roof section. */
+function RoofEndInspector({ section, endKey }: { section: RoofSectionModel; endKey: RoofEndKey }) {
+  const updateEnd = useStore((s) => s.updateRoofEnd)
+  const house = useStore((s) => s.house)
+  const cfg = section.ends?.[endKey]
+  const shape = sectionShape(house, section)
+  const end = shape ? roofGeometry(shape).ends.find((e) => e.key === endKey) : undefined
+  const sim = useSimulation()
+  const avgU = exteriorWallU(sim.zones.rooms, section.levelId, house.building.newWallU)
+  const matching = cfg?.uValue === undefined
+  return (
+    <>
+      <InspectorHeader icon={<RoofIcon size={15} />} title={endKey === 'high' ? 'Shed roof wall' : 'Gable wall'} />
+      <Section title="Other side">
+        <Segmented
+          size="sm"
+          value={cfg?.exposure ?? 'outside'}
+          onChange={(exposure) => updateEnd(section.id, endKey, { exposure })}
+          options={[
+            { value: 'outside', label: 'Outside', title: 'Outside air' },
+            { value: 'neighbour', label: 'Neighbour', title: 'A heated neighbouring dwelling (party wall)' },
+            { value: 'unheated', label: 'Unheated', title: 'An unheated space, e.g. a neighbour’s cold loft' },
+          ]}
+        />
+      </Section>
+      <Section title="Construction">
+        <label className="field field--check">
+          <span className="field__label">Match walls below</span>
+          <input
+            type="checkbox"
+            checked={matching}
+            onChange={(e) => updateEnd(section.id, endKey, { uValue: e.target.checked ? undefined : Math.round(avgU * 100) / 100 })}
+          />
+        </label>
+        {matching ? (
+          <dl className="kv">
+            <dt>U-value</dt>
+            <dd>{avgU.toFixed(2)} W/m²K</dd>
+          </dl>
+        ) : (
+          <NumberField
+            label="U-value"
+            value={cfg!.uValue!}
+            step={0.01}
+            min={0.05}
+            max={6}
+            unit="W/m²K"
+            onChange={(uValue) => updateEnd(section.id, endKey, { uValue })}
+          />
+        )}
+        <dl className="kv">
+          <dt>Area</dt>
+          <dd>{end ? end.area.toFixed(1) : '—'} m²</dd>
+        </dl>
+        {section.insulation !== 'slope' && (
+          <p className="muted small">This roof is insulated at the ceiling (cold loft), so the gable walls don't count toward heat loss.</p>
+        )}
+      </Section>
+    </>
   )
 }

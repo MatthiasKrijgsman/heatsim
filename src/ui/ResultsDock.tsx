@@ -168,6 +168,26 @@ export function ResultsDock() {
               unit="kWh"
               sub={sim.on ? `${fmtW((sim.on.solarEnergy * 1000) / Math.max(1, house.simulation.durationHours))} average` : ''}
             />
+            {sim.pvKwp > 0 && sim.on && (
+              <>
+                <Stat
+                  label="Solar power (PV)"
+                  value={sim.on.pvEnergy.toFixed(1)}
+                  unit="kWh"
+                  sub={`${sim.pvKwp.toFixed(1)} kWp · ${sim.on.pvExport.toFixed(1)} kWh exported`}
+                />
+                <Stat
+                  label="PV used for heating"
+                  value={sim.on.pvHeating.toFixed(1)}
+                  unit="kWh"
+                  sub={
+                    sim.on.heatingElec > 0
+                      ? `${Math.round((sim.on.pvHeating / sim.on.heatingElec) * 100)}% of heating electricity`
+                      : 'No electric heating'
+                  }
+                />
+              </>
+            )}
             <Stat
               label={`Air exchange @ ${house.simulation.outsideMean}°C`}
               value={sim.on ? fmtW(sim.lossTotals.infiltration + sim.lossTotals.ventilation).replace(/ (k?W)$/, '') : '—'}
@@ -258,8 +278,9 @@ function Charts({ mode, setMode }: { mode: ChartMode; setMode: (m: ChartMode) =>
       { id: 'heat', label: 'Heat delivered', color: SERIES[1], values: on.heat },
       { id: 'input', label: src?.type === 'gasboiler' ? 'Gas input' : 'Electric input', color: SERIES[0], values: on.input },
       { id: 'solar', label: 'Solar gains', color: SERIES[2], values: on.solar },
+      ...(sim.pvKwp > 0 ? [{ id: 'pv', label: 'PV output', color: SERIES[3], values: on.pv }] : []),
     ]
-  }, [mode, on, off, res, sim.zones.rooms, src?.type, scheduled])
+  }, [mode, on, off, res, sim.zones.rooms, sim.pvKwp, src?.type, scheduled])
 
   const scrub = (i: number) => {
     setPlaying(false)

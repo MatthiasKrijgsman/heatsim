@@ -11,6 +11,8 @@ export type DragTarget =
   | { kind: 'roof'; id: string }
   /** dragging one corner of a roof section; the opposite corner stays put */
   | { kind: 'roofCorner'; id: string; corner: 0 | 1 | 2 | 3 }
+  /** a PV array sliding over its roof face */
+  | { kind: 'pv'; id: string }
 
 /** Pointer movement (px) before a press on an object turns into a drag; less is a click. */
 export const DRAG_THRESHOLD = 5

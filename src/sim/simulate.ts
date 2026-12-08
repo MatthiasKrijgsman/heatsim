@@ -13,7 +13,8 @@ import {
   ufhWaterTemp,
   type UfhCoefficients,
 } from './physics'
-import { GLASS_FRACTION, planAzimuth, shadedIrradiance, type WindowShade } from './solar'
+import { GLASS_FRACTION, planAzimuth, planeIrradiance, pvPower, shadedIrradiance, type WindowShade } from './solar'
+import { pvLayout, roofGeometry } from '../model/roofGeometry'
 import { eavesFor, roofShapes } from '../model/roof'
 import type { Boundary } from '../model/types'
 import { scenarioClimate, type Climate } from './climate'
@@ -73,6 +74,17 @@ export interface ScenarioResult {
   solar: Float32Array
   /** thermostat setpoint over time (schedule applied to the house setpoint) */
   setpoint: Float32Array
+  /** PV output over time, W */
+  pv: Float32Array
+  /** PV energy over the run and where it went, kWh */
+  pvEnergy: number
+  pvHousehold: number
+  pvHeating: number
+  pvExport: number
+  /** electricity used by the heating (heat pump + fans) over the run, kWh */
+  heatingElec: number
+  /** PV energy per array id over the run, kWh */
+  pvByArray: Record<string, number>
   /** per room index with underfloor heating: heat from the water into the floor, W */
   ufh: Record<number, Float32Array>
   /** per room index with underfloor heating: floor surface temperature, °C */
@@ -120,6 +132,8 @@ export interface SimulationResult {
   solarByWindow: Record<string, number>
   /** constant fan power of the ventilation system, W */
   fanPower: number
+  /** installed PV peak power, kWp */
+  pvKwp: number
   warnings: Warning[]
   sampleCount: number
 }
@@ -145,6 +159,10 @@ export interface Network {
   /** underfloor heating loops: one screed node per room */
   ufh: { room: number; c: UfhCoefficients }[]
   fan: number
+  /** PV arrays: peak power, panel tilt (rad) and compass facing (rad) */
+  pv: { id: string; kwp: number; tilt: number; facing: number; losses: number }[]
+  /** household electricity use apart from heating, W (constant) */
+  householdW: number
 }
 
 type Element = 'walls' | 'windows' | 'doors' | 'roof' | 'floor'
@@ -208,7 +226,7 @@ export function buildNetwork(house: House, rooms: Room[]): Network {
     } else {
       // Under the building's own roof sections (sloped area, gable walls) or a flat roof.
       p.roof.outside += b.roofU * r.roofArea * r.roofFactor
-      p.walls.outside += r.gableArea * r.gableU
+      for (const g of r.gables) p.walls[g.boundary] += g.area * g.uValue
     }
     // Floor: ground (or the space below) on the lowest floor, outside air under overhangs.
     if (r.groundArea > 0) {
@@ -229,7 +247,16 @@ export function buildNetwork(house: House, rooms: Room[]): Network {
   })
   const fan = fanPower(b, rooms.reduce((a, r) => a + r.volume, 0))
   const ufh = rooms.flatMap((r, i) => (r.ufh ? [{ room: i, c: ufhCoefficients(r.ufh, r.area) }] : []))
-  return { rooms, C, Hout, Hground, Hneighbour, Hunheated, parts, gains, links, windows, ufh, fan }
+  const pv: Network['pv'] = []
+  for (const a of house.pvArrays ?? []) {
+    const sh = roofs.find((r) => r.id === a.roofId)
+    const f = sh && roofGeometry(sh).faces[a.face]
+    if (!f) continue
+    const l = pvLayout(a, f)
+    pv.push({ id: a.id, kwp: l.kwp, tilt: l.tilt, facing: planAzimuth(l.facing, house.simulation.northAngle), losses: a.losses })
+  }
+  const householdW = (Math.max(0, house.simulation.householdKwh) * 1000) / 8760
+  return { rooms, C, Hout, Hground, Hneighbour, Hunheated, parts, gains, links, windows, ufh, fan, pv, householdW }
 }
 
 /** State of the network at one integration step, handed to recorders. */
@@ -247,6 +274,11 @@ export interface StepView {
   input: number
   flow: number
   solar: number
+  /** PV output, W (all arrays) and per array (index into the network's pv list) */
+  pv: number
+  pvByArray: Float64Array
+  /** electricity the heating uses right now (heat pump + ventilation fans), W */
+  heatingElec: number
   /** per-window solar gain this step, W */
   winQ: Float64Array
   radOut: Float64Array
@@ -308,7 +340,7 @@ export function integrate(house: House, net: Network, heating: boolean, losses: 
   const winQ = new Float64Array(net.windows.length)
   const sched = s.schedule
   const { climate } = opts
-  const view: StepView = { hour: 0, dt, tOut: 0, comfort: true, drop: 0, T, Ts, delivered: 0, input: 0, flow: 0, solar: 0, winQ, radOut, ufhOut }
+  const view: StepView = { hour: 0, dt, tOut: 0, comfort: true, drop: 0, T, Ts, delivered: 0, input: 0, flow: 0, solar: 0, pv: 0, pvByArray: new Float64Array(net.pv.length), heatingElec: 0, winQ, radOut, ufhOut }
 
   const t0 = opts.startHour * 3600
   const t1 = opts.endHour * 3600
@@ -331,6 +363,15 @@ export function integrate(house: House, net: Network, heating: boolean, losses: 
         solar += q
       }
     } else winQ.fill(0)
+
+    // PV on the roof.
+    let pv = 0
+    for (let k = 0; k < net.pv.length; k++) {
+      const a = net.pv[k]
+      const w = sun.ghi > 0 ? pvPower(a.kwp, planeIrradiance(sun, a.tilt, a.facing, s.horizonAngle), tOut, a.losses) : 0
+      view.pvByArray[k] = w
+      pv += w
+    }
 
     // Thermostat schedule: setpoints drop by the setback outside comfort hours.
     const comfort = !sched.enabled || sched.comfortHours[((Math.floor(hour) % 24) + 24) % 24] !== false
@@ -382,6 +423,8 @@ export function integrate(house: House, net: Network, heating: boolean, losses: 
     view.input = input
     view.flow = flow
     view.solar = solar
+    view.pv = pv
+    view.heatingElec = (src?.type === 'heatpump' ? input : 0) + net.fan
     if (t >= nextSampleAt - 1e-9 && t >= 0) {
       rec.sample?.(view)
       nextSampleAt += opts.sampleSeconds
@@ -413,6 +456,21 @@ export function integrate(house: House, net: Network, heating: boolean, losses: 
   }
 }
 
+/**
+ * Where PV output goes at one step (J accumulators): household use first,
+ * then the heat pump and fans, the rest is exported.
+ */
+export function splitPv(v: StepView, householdW: number, acc: { energy: number; household: number; heating: number; export: number; heatingElec: number }) {
+  const household = Math.min(v.pv, householdW)
+  const left = v.pv - household
+  const heating = Math.min(left, v.heatingElec)
+  acc.energy += v.pv * v.dt
+  acc.household += household * v.dt
+  acc.heating += heating * v.dt
+  acc.export += (left - heating) * v.dt
+  acc.heatingElec += v.heatingElec * v.dt
+}
+
 function runScenario(house: House, net: Network, heating: boolean, losses: RoomLoss[]): ScenarioResult {
   const s = house.simulation
   const src = house.heatSources[0]
@@ -432,6 +490,9 @@ function runScenario(house: House, net: Network, heating: boolean, losses: RoomL
   const flowS = new Float32Array(samples)
   const solarS = new Float32Array(samples)
   const setpointS = new Float32Array(samples)
+  const pvS = new Float32Array(samples)
+  const pvAcc = { energy: 0, household: 0, heating: 0, export: 0, heatingElec: 0 }
+  const pvArr = new Float64Array(net.pv.length)
   const ufhS: Record<number, Float32Array> = {}
   const floorS: Record<number, Float32Array> = {}
   for (const u of net.ufh) {
@@ -483,6 +544,7 @@ function runScenario(house: House, net: Network, heating: boolean, losses: RoomL
         flowS[sample] = v.flow
         solarS[sample] = v.solar
         setpointS[sample] = s.setpoint - v.drop
+        pvS[sample] = v.pv
         net.ufh.forEach((u, k) => {
           ufhS[u.room][sample] = v.ufhOut[k]
           floorS[u.room][sample] = floorSurfaceTemp(u.c, v.Ts[k], v.T[u.room])
@@ -495,6 +557,8 @@ function runScenario(house: House, net: Network, heating: boolean, losses: RoomL
         sample++
       },
       step(v) {
+        splitPv(v, net.householdW, pvAcc)
+        for (let k = 0; k < pvArr.length; k++) pvArr[k] += v.pvByArray[k] * v.dt
         energyDelivered += v.delivered * v.dt
         energyInput += v.input * v.dt
         solarEnergy += v.solar * v.dt
@@ -542,6 +606,13 @@ function runScenario(house: House, net: Network, heating: boolean, losses: RoomL
     radiators: radS,
     solar: solarS,
     setpoint: setpointS,
+    pv: pvS,
+    pvEnergy: pvAcc.energy / 3.6e6,
+    pvHousehold: pvAcc.household / 3.6e6,
+    pvHeating: pvAcc.heating / 3.6e6,
+    pvExport: pvAcc.export / 3.6e6,
+    heatingElec: pvAcc.heatingElec / 3.6e6,
+    pvByArray: Object.fromEntries(net.pv.map((p, k) => [p.id, pvArr[k] / 3.6e6])),
     ufh: ufhS,
     floorTemp: floorS,
     maxFloorTemp,
@@ -637,7 +708,7 @@ export function simulate(house: House, zones: ZoneModel): SimulationResult {
       level: 'info',
       text: house.walls.length ? 'No closed rooms yet — connect the walls to enclose a space.' : 'Draw walls to enclose a room and start simulating.',
     })
-    return { zones, on: null, off: null, losses: [], lossTotals: empty, hlc: 0, warnings, sampleCount: 0, solarByRoom: [], solarByWindow: {}, fanPower: 0 }
+    return { zones, on: null, off: null, losses: [], lossTotals: empty, hlc: 0, warnings, sampleCount: 0, solarByRoom: [], solarByWindow: {}, fanPower: 0, pvKwp: 0 }
   }
   const net = buildNetwork(house, rooms)
   const { losses, totals, hlc } = steadyLosses(house, net)
@@ -694,5 +765,6 @@ export function simulate(house: House, zones: ZoneModel): SimulationResult {
     solarByRoom: solar.byRoom,
     solarByWindow: solar.byWindow,
     fanPower: net.fan,
+    pvKwp: net.pv.reduce((a, p) => a + p.kwp, 0),
   }
 }

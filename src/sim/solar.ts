@@ -136,3 +136,26 @@ export function shadedIrradiance(sun: SunState, facing: number, shade: WindowSha
   const diffuse = 0.5 * sun.dhi * skyView + 0.5 * ALBEDO * sun.ghi
   return (direct + diffuse) * (1 - Math.max(0, Math.min(1, shade.shading)))
 }
+
+/**
+ * Plane-of-array irradiance on a tilted surface (PV panel), W/m²: direct
+ * beam by incidence angle, isotropic sky diffuse and ground reflection.
+ * Direct sun is lost below the horizon obstruction.
+ */
+export function planeIrradiance(sun: SunState, tilt: number, facing: number, horizonDeg: number): number {
+  if (sun.ghi <= 0) return 0
+  const horizon = Math.max(0, Math.min(80, horizonDeg)) * DEG
+  const cosInc = Math.sin(sun.altitude) * Math.cos(tilt) + Math.cos(sun.altitude) * Math.sin(tilt) * Math.cos(sun.azimuth - facing)
+  const direct = sun.altitude > horizon ? sun.dni * Math.max(0, cosInc) : 0
+  const diffuse = sun.dhi * ((1 + Math.cos(tilt)) / 2) * (1 - (horizon / (Math.PI / 2)) * 0.5)
+  const reflected = sun.ghi * ALBEDO * ((1 - Math.cos(tilt)) / 2)
+  return direct + diffuse + reflected
+}
+
+/** PV output (W) for `kwp` of modules at plane irradiance `poa` and air temperature `tAir`, after system losses. */
+export function pvPower(kwp: number, poa: number, tAir: number, losses: number): number {
+  if (poa <= 0) return 0
+  const tCell = tAir + poa * 0.03 // ≈ +25 K at 800 W/m²
+  const derate = Math.max(0.5, 1 - 0.0035 * (tCell - 25))
+  return kwp * poa * derate * (1 - Math.max(0, Math.min(0.9, losses)))
+}

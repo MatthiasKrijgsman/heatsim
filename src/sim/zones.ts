@@ -1,6 +1,7 @@
 import type { Boundary, House, Opening, UnderfloorSettings, Vec2 } from '../model/types'
 import { distToSegmentSq, leftNormal, openingSpan, pointOnWall, wallLength } from '../model/geometry'
 import { roofShapes } from '../model/roof'
+import { roofGeometry } from '../model/roofGeometry'
 
 /**
  * Room detection. Each level's walls are rasterised onto a fine grid (shared
@@ -74,9 +75,8 @@ export interface Room {
   exposedFloorArea: number
   /** roof surface per m² of roofArea (sloped roofs over a heated attic are larger than the plan) */
   roofFactor: number
-  /** gable/shed end-wall area under a heated sloped roof, m², and its U-value */
-  gableArea: number
-  gableU: number
+  /** gable/shed end walls under a heated sloped roof that close this room, each with its own boundary */
+  gables: { area: number; uValue: number; boundary: Boundary }[]
   /** rooms on the top floor (their ceiling is the building's roof or the dwelling above) */
   isTop: boolean
   /** underfloor heating, when enabled for this room */
@@ -99,6 +99,21 @@ function cellOf(grid: GridDims, p: Vec2): number {
   const j = Math.floor((p.y - grid.y0) / grid.cell)
   if (i < 0 || j < 0 || i >= grid.nx || j >= grid.ny) return -1
   return j * grid.nx + i
+}
+
+/** Area-weighted U-value of the walls on a level that actually face outside (what a gable "matches"). */
+export function exteriorWallU(rooms: Room[], levelId: string, fallback: number): number {
+  let ua = 0
+  let a = 0
+  for (const r of rooms) {
+    if (r.levelId !== levelId) continue
+    for (const c of r.exterior) {
+      if (c.kind !== 'wall' || c.boundary !== 'outside') continue
+      ua += c.area * c.uValue
+      a += c.area
+    }
+  }
+  return a > 0 ? ua / a : fallback
 }
 
 export function zoneAt(model: ZoneModel, levelId: string, p: Vec2): number {
@@ -241,8 +256,7 @@ export function detectZones(house: House): ZoneModel {
         groundArea: 0,
         exposedFloorArea: 0,
         roofFactor: 1,
-        gableArea: 0,
-        gableU: 0,
+        gables: [],
         isTop: levelIdx === levels.length - 1,
         neighbors: [],
         radiatorIds: [],
@@ -346,6 +360,9 @@ export function detectZones(house: House): ZoneModel {
   const shapes = roofShapes(house)
   /** per section index: room index → covered roof area, m² */
   const covered = shapes.map(() => new Map<number, number>())
+  /** per section index: room index → weight of cells near each end wall (to give gables to the rooms at that end) */
+  const nearEnd = shapes.map(() => ({ a: new Map<number, number>(), b: new Map<number, number>(), high: new Map<number, number>() }))
+  const bump = (m: Map<number, number>, k: number, v: number) => m.set(k, (m.get(k) ?? 0) + v)
   levels.forEach((level, li) => {
     const levelShapes = shapes.map((sh, si) => ({ sh, si })).filter((x) => x.sh.levelId === level.id)
     const zone = levelZones[level.id]
@@ -365,7 +382,18 @@ export function detectZones(house: House): ZoneModel {
           const px = minX + (i + 0.5) * cell
           const py = minY + ((k - i) / nx + 0.5) * cell
           const hit = levelShapes.find(({ sh }) => px >= sh.x0 && px <= sh.x1 && py >= sh.y0 && py <= sh.y1)
-          if (hit) covered[hit.si].set(z - 1, (covered[hit.si].get(z - 1) ?? 0) + cellArea)
+          if (hit) {
+            covered[hit.si].set(z - 1, (covered[hit.si].get(z - 1) ?? 0) + cellArea)
+            // Cells within 1.5 m of an end wall belong to that end.
+            const sh = hit.sh
+            const u = sh.ridgeAlongX ? px : py
+            const v = sh.ridgeAlongX ? py : px
+            const [u0, u1, v1] = sh.ridgeAlongX ? [sh.x0, sh.x1, sh.y1] : [sh.y0, sh.y1, sh.x1]
+            const strip = Math.min(1.5, (u1 - u0) / 2)
+            if (u - u0 < strip) bump(nearEnd[hit.si].a, z - 1, cellArea)
+            if (u1 - u < strip) bump(nearEnd[hit.si].b, z - 1, cellArea)
+            if (v1 - v < Math.min(1.5, sh.span / 2)) bump(nearEnd[hit.si].high, z - 1, cellArea)
+          }
         }
       }
     }
@@ -390,14 +418,21 @@ export function detectZones(house: House): ZoneModel {
     const byRoom = covered[si]
     const total = [...byRoom.values()].reduce((a, v) => a + v, 0)
     if (!total) return
-    const outerWalls = walls.filter((w) => w.levelId === sh.levelId && w.exposure === 'outside')
-    const gableU = outerWalls.length ? outerWalls.reduce((a, w) => a + w.uValue, 0) / outerWalls.length : house.building.newWallU
+    const avgU = exteriorWallU(rooms, sh.levelId, house.building.newWallU)
     for (const [ri, area] of byRoom) {
-      const r = rooms[ri]
-      r.volume += area * sh.avgExtraHeight
+      rooms[ri].volume += area * sh.avgExtraHeight
       sloped.set(ri, (sloped.get(ri) ?? 0) + area * (sh.slopeFactor - 1))
-      r.gableU = r.gableArea > 0 ? (r.gableU * r.gableArea + gableU * ((sh.endWallArea * area) / total)) / (r.gableArea + (sh.endWallArea * area) / total) : gableU
-      r.gableArea += (sh.endWallArea * area) / total
+    }
+    // Each end wall goes to the rooms along that end, with its own boundary and U-value.
+    const section = house.roofs.find((x) => x.id === sh.id)
+    for (const end of roofGeometry(sh).ends) {
+      const cfg = section?.ends?.[end.key]
+      const weights = nearEnd[si][end.key].size ? nearEnd[si][end.key] : byRoom
+      const wTotal = [...weights.values()].reduce((a, v) => a + v, 0)
+      if (!wTotal) continue
+      for (const [ri, w] of weights) {
+        rooms[ri].gables.push({ area: (end.area * w) / wTotal, uValue: cfg?.uValue ?? avgU, boundary: cfg?.exposure ?? 'outside' })
+      }
     }
   })
   for (const [ri, extra] of sloped) {

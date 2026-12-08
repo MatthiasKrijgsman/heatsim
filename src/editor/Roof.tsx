@@ -2,89 +2,36 @@ import { useEffect, useMemo } from 'react'
 import * as THREE from 'three'
 import { Edges } from '@react-three/drei'
 import type { ThreeEvent } from '@react-three/fiber'
+import { create } from 'zustand'
 import { useStore } from '../store/useStore'
 import { normRect, roofShapes, type RoofShape } from '../model/roof'
-import type { RoofSection } from '../model/types'
-import { ACCENT } from '../ui/colors'
+import { faceCoords, pvFootprint, pvLayout, roofGeometry, type RoofFace, type V3 } from '../model/roofGeometry'
+import type { PvArray, RoofEndKey, RoofSection } from '../model/types'
+import { makePvArray } from '../model/defaults'
+import { planAzimuth } from '../sim/solar'
+import { ACCENT, WALL_STYLES } from '../ui/colors'
 import { startDrag } from './drag'
 import { useLevelViews, useVisibleRoofs } from './display'
 
-type P3 = [number, number, number]
+/** Where the PV tool would place an array right now (ghost). */
+export const usePvHover = create<{ hover: PvArray | null }>(() => ({ hover: null }))
 
-/**
- * Builds the roof surfaces (and the gable/shed end walls under them) in a
- * local frame where u runs along the ridge and v across it, then maps that
- * to plan x/y.
- */
-function buildRoof(r: RoofShape): { roof: THREE.BufferGeometry; ends: THREE.BufferGeometry | null } {
-  const e = r.eaves
-  const t = Math.tan(r.pitch)
-  const [u0, u1, v0, v1] = r.ridgeAlongX ? [r.x0, r.x1, r.y0, r.y1] : [r.y0, r.y1, r.x0, r.x1]
-  const toWorld = (u: number, v: number, h: number): P3 => (r.ridgeAlongX ? [u, r.baseY + h, v] : [v, r.baseY + h, u])
-  const roofTris: P3[] = []
-  const endTris: P3[] = []
-  const quad = (out: P3[], a: P3, b: P3, c: P3, d: P3) => out.push(a, b, c, a, c, d)
-  const low = -e * t // eaves continue the slope down past the wall line
-
-  if (r.type === 'flat') {
-    const th = 0.22
-    const A = toWorld(u0 - e, v0 - e, th), B = toWorld(u1 + e, v0 - e, th), C = toWorld(u1 + e, v1 + e, th), D = toWorld(u0 - e, v1 + e, th)
-    const a = toWorld(u0 - e, v0 - e, 0), b = toWorld(u1 + e, v0 - e, 0), c = toWorld(u1 + e, v1 + e, 0), d = toWorld(u0 - e, v1 + e, 0)
-    quad(roofTris, A, B, C, D)
-    quad(roofTris, a, b, B, A)
-    quad(roofTris, b, c, C, B)
-    quad(roofTris, c, d, D, C)
-    quad(roofTris, d, a, A, D)
-  } else if (r.type === 'gable') {
-    const vc = (v0 + v1) / 2
-    const ridgeH = r.rise
-    quad(roofTris, toWorld(u0 - e, v0 - e, low), toWorld(u1 + e, v0 - e, low), toWorld(u1 + e, vc, ridgeH), toWorld(u0 - e, vc, ridgeH))
-    quad(roofTris, toWorld(u1 + e, v1 + e, low), toWorld(u0 - e, v1 + e, low), toWorld(u0 - e, vc, ridgeH), toWorld(u1 + e, vc, ridgeH))
-    for (const u of [u0, u1]) endTris.push(toWorld(u, v0, 0), toWorld(u, v1, 0), toWorld(u, vc, ridgeH))
-  } else if (r.type === 'shed') {
-    const high = r.rise + e * t
-    quad(roofTris, toWorld(u0 - e, v0 - e, low), toWorld(u1 + e, v0 - e, low), toWorld(u1 + e, v1 + e, high), toWorld(u0 - e, v1 + e, high))
-    for (const u of [u0, u1]) endTris.push(toWorld(u, v0, 0), toWorld(u, v1, 0), toWorld(u, v1, r.rise))
-    quad(endTris, toWorld(u0, v1, 0), toWorld(u1, v1, 0), toWorld(u1, v1, r.rise), toWorld(u0, v1, r.rise))
-  } else {
-    // Hip: ridge along the long side, inset by half the short side at both ends.
-    const du = u1 - u0
-    const dv = v1 - v0
-    const longU = du >= dv
-    const half = Math.min(du, dv) / 2
-    const h = r.rise
-    if (longU) {
-      const vc = (v0 + v1) / 2
-      const ra = toWorld(u0 + half, vc, h), rb = toWorld(u1 - half, vc, h)
-      const c00 = toWorld(u0 - e, v0 - e, low), c10 = toWorld(u1 + e, v0 - e, low), c11 = toWorld(u1 + e, v1 + e, low), c01 = toWorld(u0 - e, v1 + e, low)
-      quad(roofTris, c00, c10, rb, ra)
-      quad(roofTris, c11, c01, ra, rb)
-      roofTris.push(c10, c11, rb, c01, c00, ra)
-    } else {
-      const uc = (u0 + u1) / 2
-      const ra = toWorld(uc, v0 + half, h), rb = toWorld(uc, v1 - half, h)
-      const c00 = toWorld(u0 - e, v0 - e, low), c10 = toWorld(u1 + e, v0 - e, low), c11 = toWorld(u1 + e, v1 + e, low), c01 = toWorld(u0 - e, v1 + e, low)
-      quad(roofTris, c10, c11, rb, ra)
-      quad(roofTris, c01, c00, ra, rb)
-      roofTris.push(c00, c10, ra, c11, c01, rb)
-    }
-  }
-
-  const geo = (tris: P3[]) => {
-    const g = new THREE.BufferGeometry()
-    g.setAttribute('position', new THREE.Float32BufferAttribute(tris.flat(), 3))
-    g.computeVertexNormals()
-    return g
-  }
-  return { roof: geo(roofTris), ends: endTris.length ? geo(endTris) : null }
+/** Fan-triangulated convex polygons → one geometry. */
+function polysGeometry(polys: V3[][]): THREE.BufferGeometry {
+  const pos: number[] = []
+  for (const p of polys) for (let i = 1; i < p.length - 1; i++) pos.push(...p[0], ...p[i], ...p[i + 1])
+  const g = new THREE.BufferGeometry()
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+  g.computeVertexNormals()
+  return g
 }
 
-/** The roof over the top floor, shown in 3D when the whole house is visible with full walls. */
-/** All roof sections that are visible right now. */
+/** All roof sections that are visible right now, with their PV arrays. */
 export function Roof() {
   const house = useStore((s) => s.house)
   const visible = useVisibleRoofs()
   const shapes = useMemo(() => roofShapes(house), [house])
+  const ghost = usePvHover((s) => s.hover)
   return (
     <group>
       {shapes
@@ -92,18 +39,43 @@ export function Roof() {
         .map((sh) => (
           <RoofSectionMesh key={sh.id} shape={sh} />
         ))}
+      {ghost && <PvGhost array={ghost} />}
     </group>
   )
 }
 
+/** South-most of a flat roof's four edge directions (index for PvArray.flatFacing). */
+function bestFlatFacing(f: RoofFace, northAngle: number): number {
+  const dirs = [
+    { x: -f.vDir[0], y: -f.vDir[2] },
+    { x: f.uDir[0], y: f.uDir[2] },
+    { x: f.vDir[0], y: f.vDir[2] },
+    { x: -f.uDir[0], y: -f.uDir[2] },
+  ]
+  let best = 0
+  let bestScore = -Infinity
+  dirs.forEach((d, i) => {
+    const score = Math.cos(planAzimuth(d, northAngle) - Math.PI)
+    if (score > bestScore) {
+      bestScore = score
+      best = i
+    }
+  })
+  return best
+}
+
 export function RoofSectionMesh({ shape, ghost = false }: { shape: RoofShape; ghost?: boolean }) {
-  const geos = useMemo(() => buildRoof(shape), [shape])
+  const geo = useMemo(() => roofGeometry(shape), [shape])
+  const faceGeos = useMemo(() => geo.faces.map((f) => polysGeometry([f.poly])), [geo])
+  const endGeos = useMemo(() => geo.ends.map((e) => polysGeometry([e.poly])), [geo])
+  const trimGeo = useMemo(() => (geo.trim.length ? polysGeometry(geo.trim) : null), [geo])
   useEffect(
     () => () => {
-      geos.roof.dispose()
-      geos.ends?.dispose()
+      faceGeos.forEach((g) => g.dispose())
+      endGeos.forEach((g) => g.dispose())
+      trimGeo?.dispose()
     },
-    [geos],
+    [faceGeos, endGeos, trimGeo],
   )
   const editRoof = useStore((s) => s.editRoof)
   const tool = useStore((s) => s.tool)
@@ -113,9 +85,15 @@ export function RoofSectionMesh({ shape, ghost = false }: { shape: RoofShape; gh
   const select = useStore((s) => s.select)
   const setHover = useStore((s) => s.setHover)
   const section = useStore((s) => s.house.roofs.find((r) => r.id === shape.id))
-  const interactive = editRoof && tool === 'select' && !ghost
-  const handlers = interactive
-    ? {
+  const arrays = useStore((s) => s.house.pvArrays)
+  const northAngle = useStore((s) => s.house.simulation.northAngle)
+  const addPv = useStore((s) => s.addPv)
+  const selecting = editRoof && tool === 'select' && !ghost
+  const placing = editRoof && tool === 'pv' && !ghost
+
+  const faceHandlers = (f: RoofFace) => {
+    if (selecting)
+      return {
         onPointerOver: (e: ThreeEvent<PointerEvent>) => {
           e.stopPropagation()
           setHover({ kind: 'roof', id: shape.id })
@@ -133,33 +111,247 @@ export function RoofSectionMesh({ shape, ghost = false }: { shape: RoofShape; gh
         },
         onClick: (e: ThreeEvent<MouseEvent>) => e.stopPropagation(),
       }
-    : {}
+    if (placing) {
+      // PV tool: a ghost array follows the pointer over this face; click to place it.
+      const proposal = (e: ThreeEvent<PointerEvent | MouseEvent>): PvArray => {
+        const [u, v] = faceCoords(f, [e.point.x, e.point.y, e.point.z])
+        const base = makePvArray(shape.id, f.index, 0, 0)
+        if (f.flat) base.flatFacing = bestFlatFacing(f, northAngle)
+        const fp = pvFootprint(base, f.flat)
+        return { ...base, u: u - fp.du / 2, v: v - fp.dv / 2 }
+      }
+      return {
+        onPointerMove: (e: ThreeEvent<PointerEvent>) => {
+          e.stopPropagation()
+          usePvHover.setState({ hover: proposal(e) })
+        },
+        onPointerOut: () => usePvHover.setState({ hover: null }),
+        onClick: (e: ThreeEvent<MouseEvent>) => {
+          e.stopPropagation()
+          if (e.delta > 5) return
+          usePvHover.setState({ hover: null })
+          addPv(proposal(e))
+        },
+      }
+    }
+    return {}
+  }
+
   const color = ghost ? ACCENT : selected ? '#9fbfe9' : hovered ? '#a6afbc' : '#8e97a4'
   // In plan view the roof is see-through so the walls underneath stay readable.
   const opacity = ghost ? 0.4 : plan ? 0.45 : 1
+  const material = (
+    <meshStandardMaterial
+      color={color}
+      roughness={0.85}
+      side={THREE.DoubleSide}
+      flatShading
+      transparent={opacity < 1}
+      opacity={opacity}
+      depthWrite={opacity >= 1}
+    />
+  )
   return (
     <group>
-      <mesh geometry={geos.roof} castShadow={!ghost && !plan} receiveShadow {...handlers}>
-        <meshStandardMaterial
-          color={color}
-          roughness={0.85}
-          side={THREE.DoubleSide}
-          flatShading
-          transparent={opacity < 1}
-          opacity={opacity}
-          depthWrite={opacity >= 1}
-        />
-        {!ghost && <Edges threshold={15} color={selected ? ACCENT : '#5f6773'} />}
-      </mesh>
-      {geos.ends && !plan && (
-        <mesh geometry={geos.ends} castShadow={!ghost} receiveShadow>
-          <meshStandardMaterial color={ghost ? ACCENT : '#fbfbfc'} roughness={0.9} side={THREE.DoubleSide} transparent={ghost} opacity={ghost ? 0.3 : 1} />
-          {!ghost && <Edges threshold={15} color="#a3aab5" />}
+      {geo.faces.map((f, i) => (
+        <mesh key={i} geometry={faceGeos[i]} castShadow={!ghost && !plan} receiveShadow {...faceHandlers(f)}>
+          {material}
+          {!ghost && <Edges threshold={15} color={selected ? ACCENT : '#5f6773'} />}
+        </mesh>
+      ))}
+      {trimGeo && (
+        <mesh geometry={trimGeo} castShadow={!ghost && !plan} receiveShadow>
+          {material}
         </mesh>
       )}
+      {!plan &&
+        geo.ends.map((end, i) => (
+          <RoofEndMesh key={end.key} geometry={endGeos[i]} roofId={shape.id} endKey={end.key} section={section} ghost={ghost} />
+        ))}
+      {!ghost &&
+        arrays
+          .filter((a) => a.roofId === shape.id && geo.faces[a.face])
+          .map((a) => <PvArrayMesh key={a.id} array={a} face={geo.faces[a.face]} />)}
       {selected && section && editRoof && !ghost && <CornerHandles section={section} y={shape.baseY} />}
     </group>
   )
+}
+
+/** A gable triangle or shed wall: coloured by what is behind it, selectable while editing the roof. */
+function RoofEndMesh({
+  geometry,
+  roofId,
+  endKey,
+  section,
+  ghost,
+}: {
+  geometry: THREE.BufferGeometry
+  roofId: string
+  endKey: RoofEndKey
+  section?: RoofSection
+  ghost: boolean
+}) {
+  const id = `${roofId}:${endKey}`
+  const editRoof = useStore((s) => s.editRoof)
+  const tool = useStore((s) => s.tool)
+  const selected = useStore((s) => s.selection?.kind === 'roofEnd' && s.selection.id === id)
+  const hovered = useStore((s) => s.hover?.kind === 'roofEnd' && s.hover.id === id)
+  const select = useStore((s) => s.select)
+  const setHover = useStore((s) => s.setHover)
+  const style = WALL_STYLES[section?.ends?.[endKey]?.exposure ?? 'outside']
+  const interactive = editRoof && tool === 'select' && !ghost
+  const color = ghost ? ACCENT : selected ? '#cfe2fb' : hovered ? style.inactive : style.fill
+  return (
+    <mesh
+      geometry={geometry}
+      castShadow={!ghost}
+      receiveShadow
+      {...(interactive
+        ? {
+            onPointerOver: (e: ThreeEvent<PointerEvent>) => {
+              e.stopPropagation()
+              setHover({ kind: 'roofEnd', id })
+              document.body.style.cursor = 'pointer'
+            },
+            onPointerOut: () => {
+              setHover(null)
+              document.body.style.cursor = ''
+            },
+            onPointerDown: (e: ThreeEvent<PointerEvent>) => {
+              if (e.button !== 0) return
+              e.stopPropagation()
+              select({ kind: 'roofEnd', id })
+            },
+            onClick: (e: ThreeEvent<MouseEvent>) => e.stopPropagation(),
+          }
+        : {})}
+    >
+      <meshStandardMaterial color={color} roughness={0.9} side={THREE.DoubleSide} transparent={ghost} opacity={ghost ? 0.3 : 1} />
+      {!ghost && <Edges threshold={15} color={selected ? ACCENT : style.edge} />}
+    </mesh>
+  )
+}
+
+/* ---------------- PV ---------------- */
+
+/** Crisp cell texture for a module: dark cells, fine silver grid and busbars. */
+function makeCellTexture(cols: number, rows: number) {
+  const px = 32
+  const canvas = document.createElement('canvas')
+  canvas.width = cols * px
+  canvas.height = rows * px
+  const g = canvas.getContext('2d')!
+  g.fillStyle = '#142347'
+  g.fillRect(0, 0, canvas.width, canvas.height)
+  for (let r = 0; r < rows; r++)
+    for (let c = 0; c < cols; c++) {
+      const grad = g.createLinearGradient(c * px, r * px, (c + 1) * px, (r + 1) * px)
+      grad.addColorStop(0, '#2b4a86')
+      grad.addColorStop(1, '#1b3263')
+      g.fillStyle = grad
+      g.fillRect(c * px + 1.5, r * px + 1.5, px - 3, px - 3)
+    }
+  g.strokeStyle = 'rgba(200, 212, 230, 0.35)'
+  g.lineWidth = 1
+  for (let c = 1; c < 3; c++) {
+    g.beginPath()
+    g.moveTo((canvas.width * c) / 3, 0)
+    g.lineTo((canvas.width * c) / 3, canvas.height)
+    g.stroke()
+  }
+  const tex = new THREE.CanvasTexture(canvas)
+  tex.colorSpace = THREE.SRGBColorSpace
+  tex.anisotropy = 8
+  return tex
+}
+
+let cellTextures: { portrait: THREE.Texture; landscape: THREE.Texture } | null = null
+function cellTexture(portrait: boolean) {
+  cellTextures ??= { portrait: makeCellTexture(6, 10), landscape: makeCellTexture(10, 6) }
+  return portrait ? cellTextures.portrait : cellTextures.landscape
+}
+
+function PvModules({ array, face, ghost = false, selected = false, hovered = false, handlers = {} }: {
+  array: PvArray
+  face: RoofFace
+  ghost?: boolean
+  selected?: boolean
+  hovered?: boolean
+  handlers?: Record<string, unknown>
+}) {
+  const layout = useMemo(() => pvLayout(array, face), [array, face])
+  const quats = useMemo(
+    () =>
+      layout.modules.map((m) => {
+        const mat = new THREE.Matrix4().makeBasis(new THREE.Vector3(...m.basis[0]), new THREE.Vector3(...m.basis[1]), new THREE.Vector3(...m.basis[2]))
+        return new THREE.Quaternion().setFromRotationMatrix(mat)
+      }),
+    [layout],
+  )
+  const tex = ghost ? null : cellTexture(array.portrait)
+  const ghostColor = layout.fits ? ACCENT : '#dc3c3d'
+  return (
+    <group>
+      {layout.modules.map((m, i) => (
+        <mesh key={i} position={m.center} quaternion={quats[i]} castShadow={!ghost} {...handlers}>
+          <boxGeometry args={[m.w, m.h, 0.035]} />
+          {ghost ? (
+            <meshBasicMaterial color={ghostColor} transparent opacity={0.45} depthWrite={false} />
+          ) : (
+            <meshStandardMaterial
+              attach="material"
+              map={tex}
+              color={hovered ? '#d6e4ff' : '#ffffff'}
+              roughness={0.25}
+              metalness={0.35}
+            />
+          )}
+          <Edges color={ghost ? ghostColor : selected ? ACCENT : '#c9d1dc'} />
+        </mesh>
+      ))}
+    </group>
+  )
+}
+
+function PvArrayMesh({ array, face }: { array: PvArray; face: RoofFace }) {
+  const editRoof = useStore((s) => s.editRoof)
+  const tool = useStore((s) => s.tool)
+  const selected = useStore((s) => s.selection?.kind === 'pv' && s.selection.id === array.id)
+  const hovered = useStore((s) => s.hover?.kind === 'pv' && s.hover.id === array.id)
+  const select = useStore((s) => s.select)
+  const setHover = useStore((s) => s.setHover)
+  const interactive = editRoof && tool === 'select'
+  const handlers = interactive
+    ? {
+        onPointerOver: (e: ThreeEvent<PointerEvent>) => {
+          e.stopPropagation()
+          setHover({ kind: 'pv', id: array.id })
+          document.body.style.cursor = 'grab'
+        },
+        onPointerOut: () => {
+          setHover(null)
+          document.body.style.cursor = ''
+        },
+        onPointerDown: (e: ThreeEvent<PointerEvent>) => {
+          if (e.button !== 0) return
+          e.stopPropagation()
+          startDrag({ kind: 'pv', id: array.id }, e.nativeEvent.clientX, e.nativeEvent.clientY)
+          select({ kind: 'pv', id: array.id })
+        },
+        onClick: (e: ThreeEvent<MouseEvent>) => e.stopPropagation(),
+      }
+    : {}
+  return <PvModules array={array} face={face} selected={selected} hovered={hovered} handlers={handlers} />
+}
+
+function PvGhost({ array }: { array: PvArray }) {
+  const house = useStore((s) => s.house)
+  const face = useMemo(() => {
+    const sh = roofShapes(house).find((r) => r.id === array.roofId)
+    return sh ? roofGeometry(sh).faces[array.face] : undefined
+  }, [house, array.roofId, array.face])
+  if (!face) return null
+  return <PvModules array={array} face={face} ghost />
 }
 
 /** Drag handles on the four corners of a selected roof section (resize, opposite corner fixed). */

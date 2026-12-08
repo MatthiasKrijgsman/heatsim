@@ -1,7 +1,7 @@
 import type { House } from '../model/types'
 import { annualClimate } from './climate'
 import { gasCo2PerKwh, gasPricePerKwh } from '../model/gas'
-import { buildNetwork, integrate, steadyLosses } from './simulate'
+import { buildNetwork, integrate, splitPv, steadyLosses } from './simulate'
 import { detectZones } from './zones'
 
 /**
@@ -24,6 +24,13 @@ export interface MonthStats {
   /** mean outside / area-weighted indoor temperature, °C */
   outside: number
   indoor: number
+  /** PV generation and where it went, kWh */
+  pv: number
+  pvHousehold: number
+  pvHeating: number
+  pvExport: number
+  /** electricity used by the heating (heat pump + fans), kWh */
+  heatingElec: number
   /** hours with any room above 25 °C */
   overheat: number
   /** comfort hours with any room more than 1 K below its setpoint */
@@ -61,7 +68,17 @@ export interface AnnualResult {
     minIndoor: number
     /** hours the heating ran at all */
     heatingHours: number
+    pv: number
+    pvHousehold: number
+    pvHeating: number
+    pvExport: number
+    heatingElec: number
+    pvKwp: number
+    /** € saved by PV: avoided purchases at the electricity price plus export at the feed-in price */
+    pvSavings: number
   }
+  /** PV energy per array id over the year, kWh */
+  pvByArray: Record<string, number>
   ms: number
 }
 
@@ -100,6 +117,8 @@ export function runAnnual(house: House): AnnualResult | null {
   const mInput = new Float64Array(12)
   const mSolar = new Float64Array(12)
   const mOver = new Float64Array(12)
+  const mPv = Array.from({ length: 12 }, () => ({ energy: 0, household: 0, heating: 0, export: 0, heatingElec: 0 }))
+  const pvArr = new Float64Array(net.pv.length)
   const mUnder = new Float64Array(12)
   let minIndoor = Infinity
 
@@ -144,6 +163,8 @@ export function runAnnual(house: House): AnnualResult | null {
         mHeat[m] += heatJ
         mInput[m] += v.input * v.dt
         mSolar[m] += v.solar * v.dt
+        splitPv(v, net.householdW, mPv[m])
+        for (let k = 0; k < pvArr.length; k++) pvArr[k] += v.pvByArray[k] * v.dt
       },
     },
   )
@@ -174,6 +195,11 @@ export function runAnnual(house: House): AnnualResult | null {
       co2: input * co2f + fan * s.electricityCo2,
       outside: secs ? out / secs : 0,
       indoor: secs ? inn / secs : 0,
+      pv: kwh(mPv[m].energy),
+      pvHousehold: kwh(mPv[m].household),
+      pvHeating: kwh(mPv[m].heating),
+      pvExport: kwh(mPv[m].export),
+      heatingElec: kwh(mPv[m].heatingElec),
       overheat: mOver[m],
       underheated: mUnder[m],
     }
@@ -209,6 +235,7 @@ export function runAnnual(house: House): AnnualResult | null {
     monthly,
     daily,
     loadDuration: loads,
+    pvByArray: Object.fromEntries(net.pv.map((p, k) => [p.id, kwh(pvArr[k])])),
     totals: {
       heat,
       input,
@@ -224,6 +251,13 @@ export function runAnnual(house: House): AnnualResult | null {
       underheated: sum('underheated'),
       minIndoor,
       heatingHours,
+      pv: sum('pv'),
+      pvHousehold: sum('pvHousehold'),
+      pvHeating: sum('pvHeating'),
+      pvExport: sum('pvExport'),
+      heatingElec: sum('heatingElec'),
+      pvKwp: net.pv.reduce((a, p) => a + p.kwp, 0),
+      pvSavings: (sum('pvHousehold') + sum('pvHeating')) * s.electricityPrice + sum('pvExport') * s.feedInPrice,
     },
     ms: ended - started,
   }
