@@ -190,6 +190,19 @@ export interface RoofEndWall {
   uValue?: number
 }
 
+/** Home battery storing solar power for later use in the house and by the heat pump. */
+export interface BatterySettings {
+  enabled: boolean
+  /** usable capacity, kWh */
+  capacityKwh: number
+  /** maximum charge/discharge power, kW */
+  powerKw: number
+  /** round-trip efficiency (0–1) */
+  efficiency: number
+  /** share of capacity kept in reserve and never discharged (0–1) */
+  reserve: number
+}
+
 /** A rectangular block of PV modules lying on one face of a roof section. */
 export interface PvArray {
   id: string
@@ -330,6 +343,7 @@ export interface House {
   roomTags: RoomTag[]
   roofs: RoofSection[]
   pvArrays: PvArray[]
+  battery: BatterySettings
   building: BuildingSettings
   simulation: SimulationSettings
 }

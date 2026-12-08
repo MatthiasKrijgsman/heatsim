@@ -174,7 +174,7 @@ export function ResultsDock() {
                   label="Solar power (PV)"
                   value={sim.on.pvEnergy.toFixed(1)}
                   unit="kWh"
-                  sub={`${sim.pvKwp.toFixed(1)} kWp · ${sim.on.pvExport.toFixed(1)} kWh exported`}
+                  sub={`${sim.pvKwp.toFixed(1)} kWp · ${sim.on.pvExport.toFixed(1)} kWh exported${house.battery.enabled ? ` · ${sim.on.batteryDischarged.toFixed(1)} kWh from battery` : ''}`}
                 />
                 <Stat
                   label="PV used for heating"
@@ -246,6 +246,7 @@ function Charts({ mode, setMode }: { mode: ChartMode; setMode: (m: ChartMode) =>
   const setPlaying = useStore((s) => s.setPlaying)
   const setpoint = useStore((s) => s.house.simulation.setpoint)
   const scheduled = useStore((s) => s.house.simulation.schedule.enabled)
+  const batteryOn = useStore((s) => s.house.battery.enabled)
   const simSettings = useStore((s) => s.house.simulation)
   const src = useStore((s) => s.house.heatSources[0])
   const t = useTimeIndex()
@@ -279,8 +280,9 @@ function Charts({ mode, setMode }: { mode: ChartMode; setMode: (m: ChartMode) =>
       { id: 'input', label: src?.type === 'gasboiler' ? 'Gas input' : 'Electric input', color: SERIES[0], values: on.input },
       { id: 'solar', label: 'Solar gains', color: SERIES[2], values: on.solar },
       ...(sim.pvKwp > 0 ? [{ id: 'pv', label: 'PV output', color: SERIES[3], values: on.pv }] : []),
+      ...(sim.pvKwp > 0 && batteryOn ? [{ id: 'battery', label: 'Battery (+ out, − in)', color: SERIES[4], values: on.battery }] : []),
     ]
-  }, [mode, on, off, res, sim.zones.rooms, sim.pvKwp, src?.type, scheduled])
+  }, [mode, on, off, res, sim.zones.rooms, sim.pvKwp, src?.type, scheduled, batteryOn])
 
   const scrub = (i: number) => {
     setPlaying(false)

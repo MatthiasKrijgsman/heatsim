@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { AlertTriangle, AppWindow, SolarPanel, Check, ClipboardPaste, Copy, DoorOpen, Flame, Heater, Info, Layers, PenLine, Plus, Trash2 } from 'lucide-react'
+import { AlertTriangle, AppWindow, BatteryCharging, SolarPanel, Check, ClipboardPaste, Copy, DoorOpen, Flame, Heater, Info, Layers, PenLine, Plus, Trash2 } from 'lucide-react'
 import { useActiveLevel, useStore } from '../store/useStore'
 import { useSimulation, useTimeIndex } from '../store/useSimulation'
 import { DEFAULT_UFH, DOOR_PRESETS, FLOOR_COVERINGS, THERMAL_MASS_PRESETS, VENTILATION_PRESETS, WALL_PRESETS, WINDOW_PRESETS } from '../model/defaults'
@@ -145,6 +145,13 @@ function Overview() {
             <span className="list__main">Radiators</span>
             <span className="list__value">{house.radiators.length}</span>
           </div>
+          {house.battery.enabled && (
+            <div className="list__row list__row--static">
+              <BatteryCharging size={14} className="list__icon" />
+              <span className="list__main">Home battery</span>
+              <span className="list__value">{house.battery.capacityKwh} kWh</span>
+            </div>
+          )}
           {house.pvArrays.length > 0 && (
             <div className="list__row list__row--static">
               <SolarPanel size={14} className="list__icon" />
@@ -625,6 +632,7 @@ function BuildingTab() {
         />
       </Section>
       <VentilationSection />
+      <BatterySection />
       <Section title="Thermal behaviour">
         <SelectField
           label="Thermal mass"
@@ -1852,5 +1860,64 @@ function RoofEndInspector({ section, endKey }: { section: RoofSectionModel; endK
         )}
       </Section>
     </>
+  )
+}
+
+/** Building tab: home battery that stores surplus solar power. */
+function BatterySection() {
+  const b = useStore((s) => s.house.battery)
+  const update = useStore((s) => s.updateBattery)
+  const hasPv = useStore((s) => s.house.pvArrays.length > 0)
+  const sim = useSimulation()
+  return (
+    <Section title="Home battery">
+      <label className="field field--check">
+        <span className="field__label">Battery</span>
+        <input type="checkbox" checked={b.enabled} onChange={(e) => update({ enabled: e.target.checked })} />
+      </label>
+      {b.enabled && (
+        <>
+          <NumberField label="Capacity" value={b.capacityKwh} step={0.5} min={0.5} max={100} unit="kWh" onChange={(capacityKwh) => update({ capacityKwh })} />
+          <NumberField
+            label="Max power"
+            value={b.powerKw}
+            step={0.5}
+            min={0.5}
+            max={30}
+            unit="kW"
+            hint="Highest charge or discharge rate"
+            onChange={(powerKw) => update({ powerKw })}
+          />
+          <NumberField
+            label="Round-trip efficiency"
+            value={b.efficiency * 100}
+            step={1}
+            min={50}
+            max={100}
+            unit="%"
+            hint="Share of the energy put in that comes back out (≈ 90 % for home lithium batteries)"
+            onChange={(v) => update({ efficiency: v / 100 })}
+          />
+          <NumberField
+            label="Reserve"
+            value={b.reserve * 100}
+            step={5}
+            min={0}
+            max={90}
+            unit="%"
+            hint="Kept in the battery and never used (backup, battery life)"
+            onChange={(v) => update({ reserve: v / 100 })}
+          />
+          {sim.on && (
+            <dl className="kv">
+              <dt>Delivered in the {useStore.getState().house.simulation.durationHours} h run</dt>
+              <dd>{sim.on.batteryDischarged.toFixed(1)} kWh</dd>
+            </dl>
+          )}
+          {!hasPv && <p className="small text-warn">There are no solar panels yet, so the battery has nothing to store.</p>}
+          <p className="muted small">Surplus solar power charges the battery; it covers household use and the heat pump when the sun can't. See the Year view for its yearly value.</p>
+        </>
+      )}
+    </Section>
   )
 }

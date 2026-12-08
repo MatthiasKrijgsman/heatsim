@@ -108,6 +108,7 @@ function AnnualResults({ r }: { r: AnnualResult }) {
   const s = useStore((st) => st.house.simulation)
   const gas = r.sourceType === 'gasboiler'
   const t = r.totals
+  const batteryOn = useStore((st) => st.house.battery.enabled)
   return (
     <>
       <div className="kpis">
@@ -166,6 +167,14 @@ function AnnualResults({ r }: { r: AnnualResult }) {
               value={`€${Math.round(t.pvSavings).toLocaleString()}`}
               sub={`${Math.round(t.pvHeating).toLocaleString()} kWh to heating${t.heatingElec > 0 ? ` (${Math.round((t.pvHeating / t.heatingElec) * 100)}%)` : ''} · ${Math.round(t.pvExport).toLocaleString()} exported`}
             />
+            {batteryOn && (
+              <Stat
+                label="Home battery"
+                value={kwh(t.batteryDischarged).split(' ')[0]}
+                unit={kwh(t.batteryDischarged).split(' ')[1]}
+                sub={`${Math.round(t.batteryCycles)} cycles · ${t.batteryGain >= 0 ? '+' : '−'}€${Math.abs(Math.round(t.batteryGain))} per year`}
+              />
+            )}
           </>
         )}
       </div>

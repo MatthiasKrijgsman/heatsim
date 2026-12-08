@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type {
+  BatterySettings,
   BuildingSettings,
   HeatSource,
   House,
@@ -112,6 +113,7 @@ interface Actions {
   placeHeatSource: (levelId: string, p: Vec2) => void
   updateHeatSource: (id: string, patch: Partial<HeatSource>) => void
   updateBuilding: (patch: Partial<BuildingSettings>) => void
+  updateBattery: (patch: Partial<BatterySettings>) => void
   updateSimulation: (patch: Partial<SimulationSettings>) => void
   upsertRoomTag: (tag: Partial<RoomTag> & { position: Vec2; levelId: string }, tagId?: string) => void
   deleteSelection: () => void
@@ -178,6 +180,7 @@ export function normalize(input: AnyHouse): House {
     radiators: (input.radiators ?? []).map((r) => ({ ...r, levelId: lvl(r.levelId) })),
     heatSources: (input.heatSources ?? []).map((s) => ({ ...makeHeatSource(lvl(s.levelId), s.position, s.type), ...s, levelId: lvl(s.levelId) })),
     roomTags: (input.roomTags ?? []).map((t) => ({ ...t, levelId: lvl(t.levelId) })),
+    battery: { ...base.battery, ...input.battery },
     pvArrays: (input.pvArrays ?? []).filter((p) => (input.roofs ?? []).some((r) => r.id === p.roofId)),
     roofs: input.roofs
       ? input.roofs.filter((r) => known.has(r.levelId))
@@ -455,6 +458,7 @@ export const useStore = create<State & Actions>()((set, get) => ({
   updateHeatSource: (id, patch) =>
     get().commit((h) => ({ ...h, heatSources: h.heatSources.map((s) => (s.id === id ? { ...s, ...patch } : s)) })),
   updateBuilding: (patch) => get().commit((h) => ({ ...h, building: { ...h.building, ...patch } })),
+  updateBattery: (patch) => get().commit((h) => ({ ...h, battery: { ...h.battery, ...patch } })),
   updateSimulation: (patch) => get().commit((h) => ({ ...h, simulation: { ...h.simulation, ...patch } })),
   upsertRoomTag: (tag, tagId) =>
     get().commit((h) => {

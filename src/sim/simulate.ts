@@ -16,7 +16,7 @@ import {
 import { GLASS_FRACTION, planAzimuth, planeIrradiance, pvPower, shadedIrradiance, type WindowShade } from './solar'
 import { pvLayout, roofGeometry } from '../model/roofGeometry'
 import { eavesFor, roofShapes } from '../model/roof'
-import type { Boundary } from '../model/types'
+import type { BatterySettings, Boundary } from '../model/types'
 import { scenarioClimate, type Climate } from './climate'
 import { gasPricePerKwh } from '../model/gas'
 import type { Room, ZoneModel } from './zones'
@@ -85,6 +85,12 @@ export interface ScenarioResult {
   heatingElec: number
   /** PV energy per array id over the run, kWh */
   pvByArray: Record<string, number>
+  /** energy into and out of the battery over the run, kWh */
+  batteryCharged: number
+  batteryDischarged: number
+  /** battery power over time (+ discharging, − charging), W, and state of charge (0–1) */
+  battery: Float32Array
+  batterySoc: Float32Array
   /** per room index with underfloor heating: heat from the water into the floor, W */
   ufh: Record<number, Float32Array>
   /** per room index with underfloor heating: floor surface temperature, °C */
@@ -456,19 +462,71 @@ export function integrate(house: House, net: Network, heating: boolean, losses: 
   }
 }
 
+/** Energy accumulators for the solar/battery ledger, J. */
+export interface PvTotals {
+  /** PV generated */
+  energy: number
+  /** household use covered by solar power (directly or via the battery) */
+  household: number
+  /** heat pump + fan use covered by solar power (directly or via the battery) */
+  heating: number
+  export: number
+  /** electricity used by the heating in total */
+  heatingElec: number
+  /** into / out of the battery */
+  charged: number
+  discharged: number
+}
+
+export const emptyPvTotals = (): PvTotals => ({ energy: 0, household: 0, heating: 0, export: 0, heatingElec: 0, charged: 0, discharged: 0 })
+
 /**
- * Where PV output goes at one step (J accumulators): household use first,
- * then the heat pump and fans, the rest is exported.
+ * Tracks where solar power goes, step by step: it first covers the house's
+ * own demand (household use, then the heat pump and fans), surplus charges
+ * the battery (if any), and only then is exported. When demand exceeds
+ * solar output the battery discharges, down to its reserve.
  */
-export function splitPv(v: StepView, householdW: number, acc: { energy: number; household: number; heating: number; export: number; heatingElec: number }) {
-  const household = Math.min(v.pv, householdW)
-  const left = v.pv - household
-  const heating = Math.min(left, v.heatingElec)
-  acc.energy += v.pv * v.dt
-  acc.household += household * v.dt
-  acc.heating += heating * v.dt
-  acc.export += (left - heating) * v.dt
-  acc.heatingElec += v.heatingElec * v.dt
+export function createPvLedger(battery: BatterySettings | null, householdW: number) {
+  const cap = battery?.enabled ? Math.max(0, battery.capacityKwh) * 3.6e6 : 0 // J
+  const floor = cap * Math.max(0, Math.min(0.9, battery?.reserve ?? 0))
+  const maxW = battery?.enabled ? Math.max(0, battery.powerKw) * 1000 : 0
+  const oneWay = Math.sqrt(Math.max(0.5, Math.min(1, battery?.efficiency ?? 1))) // split round-trip loss over charge and discharge
+  let soc = floor + (cap - floor) / 2 // start half full
+  return {
+    /** state of charge, 0–1 of capacity */
+    soc: () => (cap ? soc / cap : 0),
+    /** battery power this step: + discharging, − charging (W) */
+    step(v: StepView, acc: PvTotals | null): number {
+      const demand = householdW + v.heatingElec
+      const direct = Math.min(v.pv, demand)
+      let surplus = v.pv - direct
+      let deficit = demand - direct
+      let charge = 0
+      let discharge = 0
+      if (cap > 0) {
+        charge = Math.min(surplus, maxW, (cap - soc) / (oneWay * v.dt))
+        soc += charge * oneWay * v.dt
+        surplus -= charge
+        discharge = Math.min(deficit, maxW, ((soc - floor) * oneWay) / v.dt)
+        if (discharge > 0) {
+          soc -= (discharge / oneWay) * v.dt
+          deficit -= discharge
+        } else discharge = 0
+      }
+      if (acc) {
+        const covered = direct + discharge
+        const household = Math.min(covered, householdW)
+        acc.energy += v.pv * v.dt
+        acc.household += household * v.dt
+        acc.heating += Math.min(covered - household, v.heatingElec) * v.dt
+        acc.export += surplus * v.dt
+        acc.heatingElec += v.heatingElec * v.dt
+        acc.charged += charge * v.dt
+        acc.discharged += discharge * v.dt
+      }
+      return discharge - charge
+    },
+  }
 }
 
 function runScenario(house: House, net: Network, heating: boolean, losses: RoomLoss[]): ScenarioResult {
@@ -491,7 +549,11 @@ function runScenario(house: House, net: Network, heating: boolean, losses: RoomL
   const solarS = new Float32Array(samples)
   const setpointS = new Float32Array(samples)
   const pvS = new Float32Array(samples)
-  const pvAcc = { energy: 0, household: 0, heating: 0, export: 0, heatingElec: 0 }
+  const pvAcc = emptyPvTotals()
+  const ledger = createPvLedger(house.battery, net.householdW)
+  const batteryS = new Float32Array(samples)
+  const socS = new Float32Array(samples)
+  let batteryNow = 0
   const pvArr = new Float64Array(net.pv.length)
   const ufhS: Record<number, Float32Array> = {}
   const floorS: Record<number, Float32Array> = {}
@@ -545,6 +607,8 @@ function runScenario(house: House, net: Network, heating: boolean, losses: RoomL
         solarS[sample] = v.solar
         setpointS[sample] = s.setpoint - v.drop
         pvS[sample] = v.pv
+        batteryS[sample] = batteryNow
+        socS[sample] = ledger.soc()
         net.ufh.forEach((u, k) => {
           ufhS[u.room][sample] = v.ufhOut[k]
           floorS[u.room][sample] = floorSurfaceTemp(u.c, v.Ts[k], v.T[u.room])
@@ -557,7 +621,7 @@ function runScenario(house: House, net: Network, heating: boolean, losses: RoomL
         sample++
       },
       step(v) {
-        splitPv(v, net.householdW, pvAcc)
+        batteryNow = ledger.step(v, pvAcc)
         for (let k = 0; k < pvArr.length; k++) pvArr[k] += v.pvByArray[k] * v.dt
         energyDelivered += v.delivered * v.dt
         energyInput += v.input * v.dt
@@ -612,6 +676,10 @@ function runScenario(house: House, net: Network, heating: boolean, losses: RoomL
     pvHeating: pvAcc.heating / 3.6e6,
     pvExport: pvAcc.export / 3.6e6,
     heatingElec: pvAcc.heatingElec / 3.6e6,
+    batteryCharged: pvAcc.charged / 3.6e6,
+    batteryDischarged: pvAcc.discharged / 3.6e6,
+    battery: batteryS,
+    batterySoc: socS,
     pvByArray: Object.fromEntries(net.pv.map((p, k) => [p.id, pvArr[k] / 3.6e6])),
     ufh: ufhS,
     floorTemp: floorS,

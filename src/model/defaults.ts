@@ -11,6 +11,7 @@ import type {
   FloorCovering,
   UnderfloorSettings,
   PvArray,
+  BatterySettings,
   Vec2,
   Wall,
 } from './types'
@@ -105,6 +106,8 @@ export const FLOOR_COVERINGS: { value: FloorCovering; label: string; resistance:
   { value: 'wood', label: 'Wood / laminate', resistance: 0.08 },
   { value: 'carpet', label: 'Carpet', resistance: 0.15 },
 ]
+
+export const DEFAULT_BATTERY: BatterySettings = { enabled: false, capacityKwh: 10, powerKw: 5, efficiency: 0.9, reserve: 0.1 }
 
 export function makePvArray(roofId: string, face: number, u: number, v: number): PvArray {
   return { id: uid('p'), roofId, face, u, v, cols: 6, rows: 2, portrait: true, moduleWp: 430, losses: 0.14, flatTilt: 15, flatFacing: 0 }
@@ -237,6 +240,7 @@ export function sampleHouse(): House {
     heatSources: [{ ...makeHeatSource(ground.id, p(6.6, 7.3), 'heatpump'), capacity: 8000, flowTemp: 55 }],
     roofs: [mainRoof],
     pvArrays: [makePvArray(mainRoof.id, 0, 2.2, 0.6)],
+    battery: { ...DEFAULT_BATTERY },
     roomTags: [
       { id: uid('t'), levelId: ground.id, position: p(3, 4), name: 'Living room' },
       { id: uid('t'), levelId: ground.id, position: p(8, 2.25), name: 'Study' },
@@ -263,6 +267,7 @@ export function emptyHouse(): House {
     roomTags: [],
     roofs: [],
     pvArrays: [],
+    battery: { ...DEFAULT_BATTERY },
     building: { ...DEFAULT_BUILDING },
     simulation: { ...DEFAULT_SIMULATION },
   }
