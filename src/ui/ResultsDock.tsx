@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { CalendarDays, ChevronDown, ChevronUp, Flame, Pause, Play, Snowflake } from 'lucide-react'
+import { CalendarDays, ChevronDown, ChevronUp, Flame, House, Pause, Play, Snowflake, Sun, Thermometer } from 'lucide-react'
 import { AnnualBar, AnnualBody } from './AnnualPanel'
 import { dayLabel } from './WeatherSection'
 import { useStore } from '../store/useStore'
 import { useSimulation, useTimeIndex } from '../store/useSimulation'
 import { Legend, LineChart, type Series } from './LineChart'
-import { Segmented, Stat } from './controls'
+import { Kpi, KpiGroup, KpiPanel, Segmented } from './controls'
 import { SERIES, SERIES_OTHER } from './colors'
 import { fmtHours, fmtTime, fmtW } from './format'
 import { fmtM3, gasM3 } from '../model/gas'
@@ -50,8 +50,6 @@ export function ResultsDock() {
   usePlayback(count)
 
   const res = scenario === 'on' ? sim.on : sim.off
-  const src = house.heatSources[0]
-  const setpoint = house.simulation.setpoint
   const period = useStore((s) => s.resultsPeriod)
   const setPeriod = useStore((s) => s.setResultsPeriod)
 
@@ -135,97 +133,8 @@ export function ResultsDock() {
       </div>
       {open && (
         <div className="dock__body">
-          <div className="kpis">
-            <Stat
-              label={`Heat loss @ ${house.simulation.outsideMean}°C`}
-              value={sim.on ? fmtW(sim.lossTotals.total).replace(/ (k?W)$/, '') : '—'}
-              unit={sim.on ? fmtW(sim.lossTotals.total).split(' ')[1] : ''}
-              sub={`${sim.hlc.toFixed(0)} W/K`}
-            />
-            <Stat
-              label={src?.type === 'gasboiler' ? 'Gas used' : 'Electricity used'}
-              value={
-                sim.on ? (src?.type === 'gasboiler' ? fmtM3(gasM3(sim.on.energyInput, house.simulation)).split(' ')[0] : sim.on.energyInput.toFixed(1)) : '—'
-              }
-              unit={src?.type === 'gasboiler' ? 'm³' : 'kWh'}
-              sub={
-                sim.on
-                  ? src?.type === 'gasboiler'
-                    ? `€${sim.on.cost.toFixed(2)}${sim.on.fanEnergy > 0 ? ' incl. fans' : ''} · ${sim.on.energyInput.toFixed(1)} kWh gas`
-                    : `€${sim.on.cost.toFixed(2)}${sim.on.fanEnergy > 0 ? ' incl. fans' : ''} · ${sim.on.energyDelivered.toFixed(1)} kWh heat`
-                  : ''
-              }
-            />
-            <Stat
-              label={src?.type === 'gasboiler' ? 'Efficiency' : 'Average COP'}
-              value={sim.on && sim.on.efficiency ? (src?.type === 'gasboiler' ? (sim.on.efficiency * 100).toFixed(0) : sim.on.efficiency.toFixed(2)) : '—'}
-              unit={src?.type === 'gasboiler' && sim.on?.efficiency ? '%' : ''}
-              sub={src ? `${(src.capacity / 1000).toFixed(1)} kW ${src.type === 'heatpump' ? 'heat pump' : 'boiler'}` : 'No heat source'}
-            />
-            <Stat
-              label="Solar gains"
-              value={sim.on ? sim.on.solarEnergy.toFixed(1) : '—'}
-              unit="kWh"
-              sub={sim.on ? `${fmtW((sim.on.solarEnergy * 1000) / Math.max(1, house.simulation.durationHours))} average` : ''}
-            />
-            {sim.pvKwp > 0 && sim.on && (
-              <>
-                <Stat
-                  label="Solar power (PV)"
-                  value={sim.on.pvEnergy.toFixed(1)}
-                  unit="kWh"
-                  sub={`${sim.pvKwp.toFixed(1)} kWp · ${sim.on.pvExport.toFixed(1)} kWh exported${house.battery.enabled ? ` · ${sim.on.batteryDischarged.toFixed(1)} kWh from battery` : ''}`}
-                />
-                <Stat
-                  label="PV used for heating"
-                  value={sim.on.pvHeating.toFixed(1)}
-                  unit="kWh"
-                  sub={
-                    sim.on.heatingElec > 0
-                      ? `${Math.round((sim.on.pvHeating / sim.on.heatingElec) * 100)}% of heating electricity`
-                      : 'No electric heating'
-                  }
-                />
-              </>
-            )}
-            <Stat
-              label={`Air exchange @ ${house.simulation.outsideMean}°C`}
-              value={sim.on ? fmtW(sim.lossTotals.infiltration + sim.lossTotals.ventilation).replace(/ (k?W)$/, '') : '—'}
-              unit={sim.on ? fmtW(sim.lossTotals.infiltration + sim.lossTotals.ventilation).split(' ')[1] : ''}
-              sub={
-                sim.lossTotals.recovered > 0.5
-                  ? `${fmtW(sim.lossTotals.recovered)} recovered`
-                  : sim.fanPower > 0
-                    ? `Fans ${fmtW(sim.fanPower)}`
-                    : 'Natural ventilation'
-              }
-            />
-            <Stat
-              label="Coldest room · on"
-              value={sim.on ? sim.on.minTemp.toFixed(1) : '—'}
-              unit="°C"
-              tone={sim.on && sim.on.maxDeficit > 1 ? 'warn' : undefined}
-              sub={
-                sim.on
-                  ? sim.on.hoursUnderheated > 0
-                    ? `${fmtHours(sim.on.hoursUnderheated)} >1 K below setpoint`
-                    : 'All rooms hold setpoint'
-                  : ''
-              }
-            />
-            <Stat
-              label={`After ${house.simulation.durationHours} h · off`}
-              value={sim.off ? sim.off.finalAverage.toFixed(1) : '—'}
-              unit="°C"
-              sub={sim.off ? (sim.off.hoursTo16 !== null ? `Below 16 °C after ${fmtHours(sim.off.hoursTo16)}` : 'Stays above 16 °C') : ''}
-            />
-            <Stat
-              label="Coldest room · off"
-              value={sim.off ? sim.off.minTemp.toFixed(1) : '—'}
-              unit="°C"
-              sub={sim.off ? `${(setpoint - sim.off.finalAverage).toFixed(1)} K average drop` : ''}
-            />
-          </div>
+          <ScenarioKpis />
+
           <div className="dock__chart">
             {sim.on && sim.off ? (
               <Charts mode={mode} setMode={setMode} />
@@ -236,6 +145,96 @@ export function ResultsDock() {
         </div>
       )}
     </section>
+  )
+}
+
+function ScenarioKpis() {
+  const sim = useSimulation()
+  const house = useStore((s) => s.house)
+  const s = house.simulation
+  const src = house.heatSources[0]
+  const gas = src?.type === 'gasboiler'
+  const { on, off } = sim
+  const hours = s.durationHours
+  const air = sim.lossTotals.infiltration + sim.lossTotals.ventilation
+  const kwh = (v: number) => `${v.toFixed(1)} kWh`
+  const temp = (v: number) => `${v.toFixed(1)} °C`
+  const fans = on && on.fanEnergy > 0 ? `\nIncludes ${kwh(on.fanEnergy)} for ventilation fans` : ''
+  return (
+    <KpiPanel>
+      <KpiGroup icon={<House size={12} />} title={`Heat loss at ${s.outsideMean} °C outside`}>
+        <Kpi label="Total" value={on ? fmtW(sim.lossTotals.total) : '—'} tip="Steady-state loss with every room at its setpoint" />
+        <Kpi label="Per kelvin" value={`${sim.hlc.toFixed(0)} W/K`} tip="Heat loss coefficient: watts lost per degree\nof indoor–outdoor difference" />
+        <Kpi
+          label="Air exchange"
+          value={on ? fmtW(air) : '—'}
+          tip={
+            sim.lossTotals.recovered > 0.5
+              ? `Infiltration and ventilation\n${fmtW(sim.lossTotals.recovered)} recovered by the heat exchanger`
+              : sim.fanPower > 0
+                ? `Infiltration and ventilation\nFans use ${fmtW(sim.fanPower)}`
+                : 'Infiltration and natural ventilation'
+          }
+        />
+      </KpiGroup>
+      <KpiGroup icon={<Flame size={12} />} title={`Heating · ${hours} h`}>
+        <Kpi
+          label={gas ? 'Gas' : 'Electricity'}
+          value={!on || !src ? '—' : gas ? fmtM3(gasM3(on.energyInput, s)) : kwh(on.energyInput)}
+          tip={on && src ? `${gas ? `${kwh(on.energyInput)} of gas · ` : ''}${kwh(on.energyDelivered)} of heat delivered` : 'No heat source'}
+        />
+        <Kpi
+          label={gas ? 'Efficiency' : 'Average COP'}
+          value={on?.efficiency ? (gas ? `${(on.efficiency * 100).toFixed(0)} %` : on.efficiency.toFixed(2)) : '—'}
+          tip={src ? `${(src.capacity / 1000).toFixed(1)} kW ${gas ? 'boiler' : 'heat pump'}` : 'No heat source'}
+        />
+        <Kpi label="Cost" value={on ? `€${on.cost.toFixed(2)}` : '—'} tip={on ? `At the prices in the Climate tab${fans}` : undefined} />
+      </KpiGroup>
+      <KpiGroup icon={<Sun size={12} />} title={`Solar · ${hours} h`}>
+        <Kpi label="Window gains" value={on ? kwh(on.solarEnergy) : '—'} tip={on ? `${fmtW((on.solarEnergy * 1000) / Math.max(1, hours))} average solar gain through windows` : undefined} />
+        {sim.pvKwp > 0 && on && (
+          <Kpi label="PV yield" value={kwh(on.pvEnergy)} tip={`${sim.pvKwp.toFixed(1)} kWp of panels\n${kwh(on.pvExport)} exported to the grid`} />
+        )}
+        {sim.pvKwp > 0 && on && (
+          <Kpi
+            label="PV to heating"
+            value={kwh(on.pvHeating)}
+            tip={on.heatingElec > 0 ? `${Math.round((on.pvHeating / on.heatingElec) * 100)}% of the heating electricity` : 'No electric heating'}
+          />
+        )}
+        {sim.pvKwp > 0 && on && house.battery.enabled && (
+          <Kpi label="From battery" value={kwh(on.batteryDischarged)} tip={`${kwh(on.batteryCharged)} charged from surplus PV`} />
+        )}
+      </KpiGroup>
+      <KpiGroup icon={<Thermometer size={12} />} title="Indoor temperature · heating on / off">
+        <Kpi
+          label="Coldest · on"
+          value={on ? temp(on.minTemp) : '—'}
+          tone={on && on.maxDeficit > 1 ? 'warn' : undefined}
+          tip={
+            on
+              ? on.hoursUnderheated > 0
+                ? `Coldest room with heating on\n${fmtHours(on.hoursUnderheated)} more than 1 K below setpoint`
+                : 'Coldest room with heating on\nAll rooms hold their setpoint'
+              : undefined
+          }
+        />
+        <Kpi
+          label="Average · off"
+          value={off ? temp(off.finalAverage) : '—'}
+          tip={
+            off
+              ? `Average after ${hours} h without heating\n${off.hoursTo16 !== null ? `Drops below 16 °C after ${fmtHours(off.hoursTo16)}` : 'Stays above 16 °C'}`
+              : undefined
+          }
+        />
+        <Kpi
+          label="Coldest · off"
+          value={off ? temp(off.minTemp) : '—'}
+          tip={off ? `Coldest room without heating\n${(s.setpoint - off.finalAverage).toFixed(1)} K average drop` : undefined}
+        />
+      </KpiGroup>
+    </KpiPanel>
   )
 }
 

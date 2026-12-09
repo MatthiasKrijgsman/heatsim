@@ -1,12 +1,12 @@
 import { useMemo, useState } from 'react'
-import { Loader2 } from 'lucide-react'
+import { Flame, House, Loader2, Sun, Thermometer } from 'lucide-react'
 import { useStore } from '../store/useStore'
 import { useAnnualRunner, useAnnualStore } from '../store/useAnnual'
 import { CLIMATE_PROFILES } from '../sim/climate'
 import type { AnnualResult } from '../sim/annual'
 import { BarChart } from './BarChart'
 import { Legend, LineChart, type Series } from './LineChart'
-import { Segmented, Stat } from './controls'
+import { Kpi, KpiGroup, KpiPanel, Segmented } from './controls'
 import { SERIES } from './colors'
 import { fmtW } from './format'
 import { fmtM3, gasM3 } from '../model/gas'
@@ -111,73 +111,69 @@ function AnnualResults({ r }: { r: AnnualResult }) {
   const batteryOn = useStore((st) => st.house.battery.enabled)
   return (
     <>
-      <div className="kpis">
-        <Stat label="Heat demand" value={kwh(t.heat).split(' ')[0]} unit={kwh(t.heat).split(' ')[1]} sub={`${Math.round(t.heat / t.floorArea)} kWh/m² per year`} />
-        <Stat
-          label={gas ? 'Gas used' : 'Electricity used'}
-          value={gas ? fmtM3(gasM3(t.input, s)).split(' ')[0] : kwh(t.input).split(' ')[0]}
-          unit={gas ? 'm³' : kwh(t.input).split(' ')[1]}
-          sub={
-            gas
-              ? `${kwh(t.input)} gas${t.fan > 0 ? ` · + ${Math.round(t.fan)} kWh fans` : ''}`
-              : t.fan > 0
-                ? `+ ${Math.round(t.fan)} kWh fans`
+      <KpiPanel>
+        <KpiGroup icon={<House size={12} />} title="Heat demand · year">
+          <Kpi label="Total" value={kwh(t.heat)} tip={`${t.heatingHours.toLocaleString()} h with heating on`} />
+          <Kpi label="Per m² floor" value={`${Math.round(t.heat / t.floorArea)} kWh/m²`} tip={`${Math.round(t.floorArea)} m² heated floor area`} />
+          <Kpi label="Peak load" value={fmtW(t.peakLoad)} tip={`At ${t.peakOutside.toFixed(1)} °C outside`} />
+        </KpiGroup>
+        <KpiGroup icon={<Flame size={12} />} title="Energy and cost · year">
+          <Kpi
+            label={gas ? 'Gas' : 'Electricity'}
+            value={gas ? fmtM3(gasM3(t.input, s)) : kwh(t.input)}
+            tip={
+              gas
+                ? `${kwh(t.input)} of gas${t.fan > 0 ? `\n+ ${Math.round(t.fan)} kWh electricity for fans` : ''}`
                 : r.sourceType
-                  ? `${(t.input / 12).toFixed(0)} kWh per month`
+                  ? `${(t.input / 12).toFixed(0)} kWh per month on average${t.fan > 0 ? `\n+ ${Math.round(t.fan)} kWh for fans` : ''}`
                   : 'No heat source'
-          }
-        />
-        <Stat label="Running cost" value={`€${Math.round(t.cost).toLocaleString()}`} sub={`€${Math.round(t.cost / 12)} per month on average`} />
-        <Stat
-          label={gas ? 'Seasonal efficiency' : 'Seasonal COP (SCOP)'}
-          value={t.seasonal ? (gas ? (t.seasonal * 100).toFixed(0) : t.seasonal.toFixed(2)) : '—'}
-          unit={gas && t.seasonal ? '%' : ''}
-          sub={`${t.heatingHours.toLocaleString()} h with heating on`}
-        />
-        <Stat label="Peak load" value={fmtW(t.peakLoad).split(' ')[0]} unit={fmtW(t.peakLoad).split(' ')[1]} sub={`at ${t.peakOutside.toFixed(1)} °C outside`} />
-        <Stat
-          label="CO₂"
-          value={t.co2 >= 1000 ? (t.co2 / 1000).toFixed(2) : Math.round(t.co2).toString()}
-          unit={t.co2 >= 1000 ? 't' : 'kg'}
-          sub={gas ? `${s.gasCo2PerM3} kg/m³ gas` : `${s.electricityCo2} kg/kWh electricity`}
-        />
-        <Stat
-          label="Solar gains"
-          value={kwh(t.solar).split(' ')[0]}
-          unit={kwh(t.solar).split(' ')[1]}
-          sub={`${Math.round((r.monthly.slice(0, 3).reduce((a, m) => a + m.solar, 0) + r.monthly.slice(9).reduce((a, m) => a + m.solar, 0)) / Math.max(1, t.solar) * 100)}% in Oct–Mar`}
-        />
-        <Stat
-          label="Overheating"
-          value={Math.round(t.overheat).toLocaleString()}
-          unit="h"
-          tone={t.overheat > 300 ? 'warn' : undefined}
-          sub={t.underheated > 0 ? `${Math.round(t.underheated)} h too cold (comfort hours)` : 'Never too cold in comfort hours'}
-        />
-        {t.pvKwp > 0 && (
-          <>
-            <Stat
-              label="Solar power (PV)"
-              value={kwh(t.pv).split(' ')[0]}
-              unit={kwh(t.pv).split(' ')[1]}
-              sub={`${t.pvKwp.toFixed(1)} kWp · ${Math.round(t.pv / t.pvKwp)} kWh/kWp`}
-            />
-            <Stat
+            }
+          />
+          <Kpi
+            label={gas ? 'Efficiency' : 'SCOP'}
+            value={t.seasonal ? (gas ? `${(t.seasonal * 100).toFixed(0)} %` : t.seasonal.toFixed(2)) : '—'}
+            tip={gas ? 'Seasonal efficiency of the boiler' : 'Seasonal COP: heat delivered per kWh of electricity'}
+          />
+          <Kpi label="Running cost" value={`€${Math.round(t.cost).toLocaleString()}`} tip={`€${Math.round(t.cost / 12)} per month on average`} />
+          <Kpi
+            label="CO₂"
+            value={t.co2 >= 1000 ? `${(t.co2 / 1000).toFixed(2)} t` : `${Math.round(t.co2)} kg`}
+            tip={gas ? `${s.gasCo2PerM3} kg per m³ of gas` : `${s.electricityCo2} kg per kWh of electricity`}
+          />
+        </KpiGroup>
+        <KpiGroup icon={<Sun size={12} />} title="Solar · year">
+          <Kpi
+            label="Window gains"
+            value={kwh(t.solar)}
+            tip={`${Math.round(((r.monthly.slice(0, 3).reduce((a, m) => a + m.solar, 0) + r.monthly.slice(9).reduce((a, m) => a + m.solar, 0)) / Math.max(1, t.solar)) * 100)}% of it from October to March`}
+          />
+          {t.pvKwp > 0 && <Kpi label="PV yield" value={kwh(t.pv)} tip={`${t.pvKwp.toFixed(1)} kWp · ${Math.round(t.pv / t.pvKwp)} kWh per kWp`} />}
+          {t.pvKwp > 0 && (
+            <Kpi
               label="PV savings"
               value={`€${Math.round(t.pvSavings).toLocaleString()}`}
-              sub={`${Math.round(t.pvHeating).toLocaleString()} kWh to heating${t.heatingElec > 0 ? ` (${Math.round((t.pvHeating / t.heatingElec) * 100)}%)` : ''} · ${Math.round(t.pvExport).toLocaleString()} exported`}
+              tone="good"
+              tip={`${Math.round(t.pvHeating).toLocaleString()} kWh to heating${t.heatingElec > 0 ? ` (${Math.round((t.pvHeating / t.heatingElec) * 100)}% of its electricity)` : ''}\n${Math.round(t.pvExport).toLocaleString()} kWh exported`}
             />
-            {batteryOn && (
-              <Stat
-                label="Home battery"
-                value={kwh(t.batteryDischarged).split(' ')[0]}
-                unit={kwh(t.batteryDischarged).split(' ')[1]}
-                sub={`${Math.round(t.batteryCycles)} cycles · ${t.batteryGain >= 0 ? '+' : '−'}€${Math.abs(Math.round(t.batteryGain))} per year`}
-              />
-            )}
-          </>
-        )}
-      </div>
+          )}
+          {t.pvKwp > 0 && batteryOn && (
+            <Kpi
+              label="Battery"
+              value={kwh(t.batteryDischarged)}
+              tip={`Delivered over ${Math.round(t.batteryCycles)} full cycles\n${t.batteryGain >= 0 ? '+' : '−'}€${Math.abs(Math.round(t.batteryGain))} per year compared with no battery`}
+            />
+          )}
+        </KpiGroup>
+        <KpiGroup icon={<Thermometer size={12} />} title="Comfort · year">
+          <Kpi label="Overheating" value={`${Math.round(t.overheat).toLocaleString()} h`} tone={t.overheat > 300 ? 'warn' : undefined} tip="Hours with a room above 25 °C" />
+          <Kpi
+            label="Too cold"
+            value={`${Math.round(t.underheated).toLocaleString()} h`}
+            tone={t.underheated > 50 ? 'warn' : undefined}
+            tip="Hours with a room more than 1 K below setpoint\nduring comfort hours"
+          />
+        </KpiGroup>
+      </KpiPanel>
       <div className="dock__chart">
         <AnnualCharts r={r} chart={chart} setChart={setChart} />
       </div>

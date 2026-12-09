@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Children, isValidElement, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 
 /** Compact numeric input with unit suffix; drag the label horizontally to scrub. */
 export function NumberField({
@@ -183,15 +183,50 @@ export function Section({ title, children, actions }: { title: string; children:
   )
 }
 
-export function Stat({ label, value, unit, sub, tone }: { label: string; value: string; unit?: string; sub?: ReactNode; tone?: 'warn' }) {
+/** Column of KPI groups; every group gets the same number of columns so figures line up. */
+export function KpiPanel({ children }: { children: ReactNode }) {
+  let cols = 3
+  Children.forEach(children, (g) => {
+    if (isValidElement<{ children?: ReactNode }>(g)) cols = Math.max(cols, Children.toArray(g.props.children).length)
+  })
   return (
-    <div className={`stat ${tone ? `stat--${tone}` : ''}`}>
-      <div className="stat__label">{label}</div>
-      <div className="stat__value">
-        {value}
-        {unit && <span className="stat__unit">{unit}</span>}
+    <div className="kpis" style={{ '--cols': cols } as CSSProperties}>
+      {children}
+    </div>
+  )
+}
+
+/** A titled row of key figures in the results dock. */
+export function KpiGroup({ title, icon, children }: { title: ReactNode; icon?: ReactNode; children: ReactNode }) {
+  return (
+    <div className="kpi-group">
+      <div className="kpi-group__title">
+        {icon}
+        {title}
       </div>
-      {sub && <div className="stat__sub">{sub}</div>}
+      <div className="kpi-group__row">{children}</div>
+    </div>
+  )
+}
+
+/**
+ * One key figure. `value` may carry its unit ("3.55 kW"): the last word is shown as the unit
+ * unless `unit` is given. Secondary details go in `tip`, shown on hover.
+ */
+export function Kpi({ label, value, unit, tip, tone }: { label: string; value: string; unit?: string; tip?: string; tone?: 'warn' | 'good' }) {
+  let v = value
+  let u = unit
+  if (u === undefined) {
+    const m = /^(.*\d)\s+(\S+)$/.exec(value)
+    if (m) [v, u] = [m[1], m[2]]
+  }
+  return (
+    <div className={`kpi ${tone ? `kpi--${tone}` : ''} ${tip ? 'kpi--tip' : ''}`} data-tip={tip}>
+      <div className="kpi__value">
+        {v}
+        {u && <span className="kpi__unit">{u}</span>}
+      </div>
+      <div className="kpi__label">{label}</div>
     </div>
   )
 }
