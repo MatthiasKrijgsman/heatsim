@@ -27,6 +27,8 @@ export type Scenario = 'on' | 'off'
 export type PanelTab = 'inspector' | 'building' | 'simulation'
 
 const STORAGE_KEY = 'heatsim.house.v1'
+/** Version written by normalize(); saves and exports up to this version can be opened. */
+export const HOUSE_VERSION = 5
 const HISTORY_LIMIT = 100
 
 interface State {
@@ -171,7 +173,7 @@ export function normalize(input: AnyHouse): House {
   return {
     ...base,
     name: input.name ?? base.name,
-    version: 5,
+    version: HOUSE_VERSION,
     levels,
     walls,
     openings: (input.openings ?? [])

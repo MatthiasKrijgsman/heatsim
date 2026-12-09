@@ -1,6 +1,6 @@
 import { useRef } from 'react'
 import { AppWindow, SolarPanel, Box, DoorOpen, Download, FilePlus2, Flame, Grid2x2, Heater, Home, MousePointer2, PenLine, Redo2, Square, Undo2, Upload } from 'lucide-react'
-import { useStore, type Tool } from '../store/useStore'
+import { HOUSE_VERSION, useStore, type Tool } from '../store/useStore'
 import type { House } from '../model/types'
 import { IconButton, Segmented } from './controls'
 import { RoofIcon } from './RightPanel'
@@ -43,7 +43,10 @@ export function TopBar() {
   const importJSON = async (f: File) => {
     try {
       const h = JSON.parse(await f.text()) as House
-      if (!h || ![1, 2, 3, 4].includes(h.version as number) || !Array.isArray(h.walls)) throw new Error('Not a HeatSim file')
+      if (!h || typeof h !== 'object' || !Array.isArray(h.walls)) throw new Error('Not a HeatSim file')
+      const v = h.version ?? 1
+      if (!Number.isInteger(v) || v < 1) throw new Error('Not a HeatSim file')
+      if (v > HOUSE_VERSION) throw new Error(`This file was saved by a newer version of HeatSim (format ${v}; this app reads up to ${HOUSE_VERSION})`)
       loadHouse(h)
     } catch (e) {
       alert(`Could not open file: ${(e as Error).message}`)
