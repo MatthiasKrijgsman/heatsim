@@ -141,9 +141,15 @@ export function formatLength(m: number) {
   return `${m.toFixed(2)} m`
 }
 
+/** Shallower than this it is a crawl space, not a basement, metres. */
+export const MIN_BASEMENT_DEPTH = 0.5
+
+/** How far a basement's floor lies below the garden, metres. */
+export const basementDepth = (l: Pick<Level, 'height' | 'depth'>) => Math.min(l.depth ?? l.height, l.height)
+
 /** Height of the ground surface above the lowest floor (basements lie below it). */
 export function groundElevation(levels: Level[]): number {
-  return levels.reduce((a, l) => a + (l.basement ? l.height : 0), 0)
+  return levels.reduce((a, l) => a + (l.basement ? basementDepth(l) : 0), 0)
 }
 
 /** Height of a level's floor above the lowest floor. */

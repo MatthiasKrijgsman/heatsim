@@ -139,10 +139,11 @@ export function outsideTemperature(mean: number, swing: number, hour: number): n
  * Air-exchange conductances for a room of `volume` m³, in W/K.
  * Infiltration is uncontrolled leakage. The ventilation system's designed
  * airflow loses heat too, minus what a balanced system's heat exchanger
- * recovers from the extract air.
+ * recovers from the extract air. `leak` is the share of the usual draughts that
+ * reaches the room: walls in the ground let none through.
  */
-export function airConductance(b: BuildingSettings, volume: number, own?: RoomVentilation): { infiltration: number; ventilation: number; recovered: number } {
-  const infiltration = AIR_WH_PER_M3K * b.infiltration * volume
+export function airConductance(b: BuildingSettings, volume: number, own?: RoomVentilation, leak = 1): { infiltration: number; ventilation: number; recovered: number } {
+  const infiltration = AIR_WH_PER_M3K * b.infiltration * volume * leak
   const gross = AIR_WH_PER_M3K * (own?.rate ?? b.ventilation.rate) * volume
   const eta = own?.heatRecovery ? Math.min(0.98, own.heatRecovery) : b.ventilation.type === 'balanced' ? Math.max(0, Math.min(0.98, b.ventilation.heatRecovery)) : 0
   return { infiltration, ventilation: gross * (1 - eta), recovered: gross * eta }

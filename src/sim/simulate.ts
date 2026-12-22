@@ -25,13 +25,16 @@ import { levelElevation, pointOnWall } from '../model/geometry'
 import { scenarioClimate, type Climate } from './climate'
 import { isCheapHour, makePrices, type Prices } from './prices'
 import { skylineAt, skylineFactor, type Skyline } from './shade'
+import { scenarioSoil } from './climate'
+import { soilContacts, soilTemperature, type SoilContact } from './ground'
 import type { Room, ZoneModel } from './zones'
 
 /**
  * Lumped-capacitance (RC) thermal network: one node per room, coupled to the
  * outside air (walls, windows, doors, roof, overhanging floors, ventilation),
  * the ground (ground floors) and neighbouring rooms (interior walls and doors,
- * ceilings/floors between storeys). Integrated with explicit Euler steps.
+ * ceilings/floors between storeys). Basements reach the soil through extra nodes
+ * that store heat (ground.ts). Integrated with explicit Euler steps.
  * Rooms also gain heat from people/appliances and from sun through windows.
  * Stoves, air conditioners, the hot water tank and the car charger are
  * simulated in the same loop, so they share the sun, the prices and the rooms.
@@ -69,7 +72,7 @@ export interface ScenarioResult {
   outside: Float32Array
   /** [room][sample] °C */
   rooms: Float32Array[]
-  /** area-weighted average indoor temperature */
+  /** area-weighted average temperature of the heated rooms */
   average: Float32Array
   /** delivered heat, W */
   heat: Float32Array
@@ -161,6 +164,8 @@ export interface SimulationResult {
   off: ScenarioResult | null
   losses: RoomLoss[]
   lossTotals: RoomLoss
+  /** temperature each room is held at in `losses`; for unheated rooms the one they settle at, °C */
+  designTemps: number[]
   /** whole-house heat loss coefficient, W/K (excluding ground) */
   hlc: number
   /** average solar gain per room / per window over the run, W */
@@ -187,6 +192,8 @@ export interface Network {
   Hground: Float64Array
   Hneighbour: Float64Array
   Hunheated: Float64Array
+  /** basement floors and walls in the ground: one soil node each */
+  soil: SoilContact[]
   /** split of each room's conductance by building element, for the loss breakdown (W/K per boundary) */
   parts: Parts[]
   gains: Float64Array // W
@@ -223,6 +230,11 @@ const emptyParts = (): Parts => {
   return { walls: z(), windows: z(), doors: z(), roof: z(), floor: z() }
 }
 
+/** Share of the light a window loses when it looks into a light well. */
+const LIGHT_WELL_LOSS = 0.6
+/** Cool air below warm air hardly moves: share of the rising-air exchange left. */
+const STILL_AIR = 0.08
+
 export function buildNetwork(house: House, rooms: Room[]): Network {
   const b = house.building
   const n = rooms.length
@@ -239,6 +251,7 @@ export function buildNetwork(house: House, rooms: Room[]): Network {
   const openings = new Map(house.openings.map((o) => [o.id, o]))
   const wallsById = new Map(house.walls.map((w) => [w.id, w]))
   const levelHeight = new Map(house.levels.map((l) => [l.id, l.height]))
+  const basements = new Set(house.levels.filter((l) => l.basement).map((l) => l.id))
   const openAir = new Float64Array(n)
   const stacks: Network['stacks'] = []
   const screens = b.summer.autoScreens
@@ -248,7 +261,8 @@ export function buildNetwork(house: House, rooms: Room[]): Network {
     const p = emptyParts()
     for (const c of r.exterior) {
       const el: Element = c.kind === 'wall' ? 'walls' : c.kind === 'window' ? 'windows' : 'doors'
-      p[el][c.boundary] += c.area * c.uValue
+      // Walls in the ground are handled with their soil, in `soil`.
+      if (c.boundary !== 'ground') p[el][c.boundary] += c.area * c.uValue
       const o = openings.get(c.id)
       if (o && c.kind !== 'wall' && c.boundary === 'outside' && c.outward && o.gValue > 0) {
         // Shade from the window's own overhang, or the roof's eaves on the top floor.
@@ -269,7 +283,7 @@ export function buildNetwork(house: House, rooms: Room[]): Network {
           room: i,
           aperture: c.area * GLASS_FRACTION * o.gValue,
           facing: planAzimuth(c.outward, house.simulation.northAngle),
-          shade: { overhang, gap, height: o.height, shading: o.shading },
+          shade: { overhang, gap, height: o.height, shading: 1 - (1 - o.shading) * (1 - LIGHT_WELL_LOSS * (c.sunk ?? 0)) },
           tilt: Math.PI / 2,
           screen: c.kind === 'window' && (screens || !!o.autoScreen),
           sky: wall ? skylineAt(house, pointOnWall(wall, o.offset), levelElevation(house.levels, r.levelId) + o.sill + o.height / 2) : null,
@@ -300,14 +314,14 @@ export function buildNetwork(house: House, rooms: Room[]): Network {
       })
     }
     // Floor: ground (or the space below) on the lowest floor, outside air under overhangs.
-    if (r.groundArea > 0) {
+    if (r.groundArea > 0 && !basements.has(r.levelId)) {
       const fb = b.floorBoundary
       p.floor[fb] += (fb === 'neighbour' ? b.interFloorU : b.floorU) * r.groundArea
     }
     p.floor.outside += b.floorU * r.exposedFloorArea
     parts.push(p)
 
-    const air = airConductance(b, r.volume, r.vent)
+    const air = airConductance(b, r.volume, r.vent, r.leak)
     const sum = (k: 'outside' | 'ground' | 'neighbour' | 'unheated') => Object.values(p).reduce((a, e) => a + e[k], 0)
     Hout[i] = sum('outside') + air.infiltration + air.ventilation
     Hground[i] = sum('ground')
@@ -344,7 +358,7 @@ export function buildNetwork(house: House, rooms: Room[]): Network {
   const wet = house.radiators.filter((r) => !isElectricRadiator(r)).reduce((a, r) => a + r.ratedOutput * 0.005, 0)
   const litres = 15 + wet + ufh.reduce((a, u) => a + u.c.area * 0.8, 0) + (src?.bufferLitres ?? 0)
   const householdW = (Math.max(0, house.simulation.householdKwh) * 1000) / 8760
-  return { rooms, C, Hout, Hground, Hneighbour, Hunheated, parts, gains, links, stacks, openAir, windows, ufh, fan, pv, aircos, stoves,
+  return { rooms, C, Hout, Hground, Hneighbour, Hunheated, soil: soilContacts(house, rooms), parts, gains, links, stacks, openAir, windows, ufh, fan, pv, aircos, stoves,
     tank: tankDevice ? { d: tankDevice, room: inRoom(tankDevice.id) } : null,
     chargers: devices.filter((d) => d.kind === 'charger'),
     litres,
@@ -491,17 +505,25 @@ export function integrate(house: House, net: Network, heating: boolean, losses: 
     for (const l of net.links) if (l.a === i || l.b === i) h += l.ua
     for (const l of net.stacks) if (l.low === i || l.high === i) h += l.ua
     for (const u of net.ufh) if (u.room === i) h += u.c.kRoom
+    for (const g of net.soil) if (g.room === i) h += g.kRoom
     // Air conditioners act over a 1 K band, like a conductance.
     for (const a of net.aircos) if (a.room === i) h += Math.max(a.d.coolW, a.d.heatW)
     minTau = Math.min(minTau, net.C[i] / Math.max(h, 1e-6))
   }
   for (const u of net.ufh) minTau = Math.min(minTau, u.c.capacity / (u.c.kWater + u.c.kRoom))
+  for (const g of net.soil) minTau = Math.min(minTau, g.capacity / (g.kRoom + g.kDeep))
   const dt = Math.max(5, Math.min(opts.maxDt, minTau * 0.2))
 
   // Screed starts where it would sit while carrying its share of the room's steady heat loss.
   const Ts = new Float64Array(net.ufh.length)
   const T = new Float64Array(n)
-  net.rooms.forEach((r, i) => (T[i] = r.heated ? r.setpoint : (s.setpoint + opts.climate.outside(opts.startHour)) / 2))
+  // Unheated rooms and soil react over days to weeks, so they start where the first day's weather would leave them.
+  const { climate } = opts
+  let firstDay = 0
+  for (let h = 0; h < 24; h++) firstDay += climate.outside(opts.startHour + h) / 24
+  const season = climate.season(opts.startHour)
+  T.set(settledTemps(net, { outside: firstDay, ground: climate.ground(opts.startHour), neighbour: s.neighbourTemp, unheated: s.unheatedTemp, yearMean: climate.yearMean, season }, true))
+  const Tg = Float64Array.from(net.soil, (g) => (g.kRoom * T[g.room] + g.kDeep * soilTemperature(climate.yearMean, season, g.swing)) / (g.kRoom + g.kDeep))
   net.ufh.forEach((u, k) => {
     const l = losses[u.room]
     const share = l.ufhCapacity + l.radiatorCapacity > 0 ? l.ufhCapacity / (l.ufhCapacity + l.radiatorCapacity) : 0
@@ -519,7 +541,6 @@ export function integrate(house: House, net: Network, heating: boolean, losses: 
   const use = emptyUse()
   const sched = s.schedule
   const comfortOf = net.rooms.map((r) => r.comfortHours ?? (sched.enabled ? sched.comfortHours : null))
-  const { climate } = opts
   const { prices } = net
 
   // Hot water tank: one mixed volume of water.
@@ -864,9 +885,19 @@ export function integrate(house: House, net: Network, heating: boolean, losses: 
     for (const l of net.stacks) {
       // Warm air rises freely; cool air below warm air stays where it is.
       const d = T[l.low] - T[l.high]
-      const q = l.ua * d * (d > 0 ? 1 : 0.08)
+      const q = l.ua * d * (d > 0 ? 1 : STILL_AIR)
       Q[l.low] -= q
       Q[l.high] += q
+    }
+    // Soil around a basement: takes heat from the room and passes it on slowly.
+    if (net.soil.length) {
+      const seasonNow = climate.season(hour)
+      for (let k = 0; k < net.soil.length; k++) {
+        const g = net.soil[k]
+        const q = g.kRoom * (T[g.room] - Tg[k])
+        Q[g.room] -= q
+        Tg[k] += ((q - g.kDeep * (Tg[k] - soilTemperature(climate.yearMean, seasonNow, g.swing))) * dt) / g.capacity
+      }
     }
     // Screed: gains from the water, gives heat to the room.
     for (let k = 0; k < net.ufh.length; k++) {
@@ -977,6 +1008,12 @@ export function createPvLedger(battery: BatterySettings | null) {
   }
 }
 
+/** Floor area per room, 0 for unheated rooms (unless the whole house is unheated). */
+export function livedInArea(rooms: Room[]): number[] {
+  const any = rooms.some((r) => r.heated)
+  return rooms.map((r) => (r.heated || !any ? r.area : 0))
+}
+
 function runScenario(house: House, net: Network, heating: boolean, losses: RoomLoss[]): ScenarioResult {
   const s = house.simulation
   const n = net.rooms.length
@@ -1018,7 +1055,9 @@ function runScenario(house: House, net: Network, heating: boolean, losses: RoomL
   }
   const radS: Record<string, Float32Array> = {}
   for (const r of activeRads) radS[r.id] = new Float32Array(samples)
-  const totalArea = net.rooms.reduce((a, r) => a + r.area, 0) || 1
+  // Averages are about the rooms people heat; a cold cellar or garage would drag them down.
+  const lived = livedInArea(net.rooms)
+  const totalArea = lived.reduce((a, b) => a + b, 0) || 1
 
   const solarRoom = new Float64Array(n) // J
   const solarWin = new Float64Array(net.windows.length) // J
@@ -1049,7 +1088,7 @@ function runScenario(house: House, net: Network, heating: boolean, losses: RoomL
         let deficit = 0
         for (let i = 0; i < n; i++) {
           roomSeries[i][sample] = v.T[i]
-          avg += v.T[i] * net.rooms[i].area
+          avg += v.T[i] * lived[i]
           deficit = Math.max(deficit, v.deficit[i])
         }
         maxDeficit = Math.max(maxDeficit, deficit)
@@ -1092,7 +1131,7 @@ function runScenario(house: House, net: Network, heating: boolean, losses: RoomL
           solarRoom[net.windows[k].room] += q
         }
         for (let i = 0; i < n; i++) {
-          if (v.T[i] < minTemp) minTemp = v.T[i]
+          if (lived[i] && v.T[i] < minTemp) minTemp = v.T[i]
           if (v.T[i] > maxTemp) {
             maxTemp = v.T[i]
             maxTempRoom = i
@@ -1165,31 +1204,84 @@ function runScenario(house: House, net: Network, heating: boolean, losses: RoomL
   }
 }
 
-export function steadyLosses(house: House, net: Network): { losses: RoomLoss[]; totals: RoomLoss; hlc: number } {
+interface Surroundings {
+  outside: number
+  ground: number
+  neighbour: number
+  unheated: number
+  yearMean: number
+  season: number
+}
+
+/** W/K between two rooms through stairs or an open ceiling: warm air only rises. */
+const stackUA = (ua: number, low: number, high: number) => ua * (low > high ? 1 : STILL_AIR)
+
+/** Rooms at their setpoint; unheated ones where heat from the rooms around them balances what they lose. */
+function settledTemps(net: Network, at: Surroundings, withGains: boolean): number[] {
+  const T = net.rooms.map((r) => r.setpoint)
+  const free = net.rooms.flatMap((r, i) => (r.heated ? [] : [i]))
+  for (let pass = 0; pass < 60 && free.length; pass++) {
+    let change = 0
+    for (const i of free) {
+      let h = net.Hout[i] + net.Hground[i] + net.Hneighbour[i] + net.Hunheated[i]
+      let q = net.Hout[i] * at.outside + net.Hground[i] * at.ground + net.Hneighbour[i] * at.neighbour + net.Hunheated[i] * at.unheated + (withGains ? net.gains[i] : 0)
+      const join = (ua: number, t: number) => {
+        h += ua
+        q += ua * t
+      }
+      for (const g of net.soil) if (g.room === i) join(g.area * g.uValue, soilTemperature(at.yearMean, at.season, g.swing))
+      for (const l of net.links) {
+        if (l.a === i) join(l.ua, T[l.b])
+        else if (l.b === i) join(l.ua, T[l.a])
+      }
+      for (const l of net.stacks) {
+        if (l.low === i) join(stackUA(l.ua, T[i], T[l.high]), T[l.high])
+        else if (l.high === i) join(stackUA(l.ua, T[l.low], T[i]), T[l.low])
+      }
+      if (h <= 0) continue
+      change = Math.max(change, Math.abs(q / h - T[i]))
+      T[i] = q / h
+    }
+    if (change < 0.01) break
+  }
+  return T
+}
+
+export function steadyLosses(house: House, net: Network): { losses: RoomLoss[]; totals: RoomLoss; hlc: number; temps: number[] } {
   const s = house.simulation
   const b = house.building
   const src = house.heatSources[0]
   const flow = src ? flowTemperature(src, s.outsideMean, s.setpoint) : 0
   const radById = new Map(house.radiators.map((r) => [r.id, r]))
+  const soil = scenarioSoil(s)
+  const temps = settledTemps(net, { outside: s.outsideMean, ground: s.groundTemp, neighbour: s.neighbourTemp, unheated: s.unheatedTemp, ...soil }, false)
   const losses = net.rooms.map((r, i) => {
     const p = net.parts[i]
+    const inside = temps[i]
+    const toSoil = (e: SoilContact['element']) =>
+      net.soil.reduce((a, g) => a + (g.room === i && g.element === e ? g.area * g.uValue * (inside - soilTemperature(soil.yearMean, soil.season, g.swing)) : 0), 0)
     // Temperature difference to each boundary at the design point.
     const dTo: Record<Boundary, number> = {
-      outside: r.setpoint - s.outsideMean,
-      ground: r.setpoint - s.groundTemp,
-      neighbour: r.setpoint - s.neighbourTemp,
-      unheated: r.setpoint - s.unheatedTemp,
+      outside: inside - s.outsideMean,
+      ground: inside - s.groundTemp,
+      neighbour: inside - s.neighbourTemp,
+      unheated: inside - s.unheatedTemp,
     }
     const dT = dTo.outside
     const elem = (e: keyof typeof p) => p[e].outside * dTo.outside + p[e].ground * dTo.ground
-    const walls = elem('walls')
+    const walls = elem('walls') + toSoil('walls')
     const windows = elem('windows')
     const doors = elem('doors')
     const roof = elem('roof')
-    const floor = elem('floor')
+    const floor = elem('floor') + toSoil('floor')
     const adjacent = Object.values(p).reduce((a, e) => a + e.neighbour * dTo.neighbour + e.unheated * dTo.unheated, 0)
-    const air = airConductance(b, r.volume, r.vent)
-    const neighbors = r.neighbors.reduce((a, nb) => a + Math.max(0, nb.ua) * (r.setpoint - net.rooms[nb.room].setpoint), 0)
+    const air = airConductance(b, r.volume, r.vent, r.leak)
+    const neighbors = r.neighbors.reduce((a, nb) => {
+      const other = temps[nb.room]
+      // Air through stairs matters here where it reaches an unheated room, such as an open cellar.
+      const stack = nb.stack && !(r.heated && net.rooms[nb.room].heated) ? (nb.below ? stackUA(nb.stack, other, inside) : stackUA(nb.stack, inside, other)) : 0
+      return a + (Math.max(0, nb.ua) + stack) * (inside - other)
+    }, 0)
     const radiatorCapacity =
       r.radiatorIds.reduce((a, id) => {
         const rad = radById.get(id)!
@@ -1209,7 +1301,7 @@ export function steadyLosses(house: House, net: Network): { losses: RoomLoss[]; 
       recovered: air.recovered * dT,
       neighbors,
       total: walls + windows + doors + roof + floor + adjacent + (air.infiltration + air.ventilation) * dT + Math.max(0, neighbors),
-      ua: net.Hout[i] + net.Hground[i] + net.Hneighbour[i] + net.Hunheated[i],
+      ua: net.Hout[i] + net.Hground[i] + net.Hneighbour[i] + net.Hunheated[i] + net.soil.reduce((a, g) => a + (g.room === i ? g.area * g.uValue : 0), 0),
       radiatorCapacity,
       ufhCapacity,
     }
@@ -1226,7 +1318,7 @@ export function steadyLosses(house: House, net: Network): { losses: RoomLoss[]; 
   totals.total -= losses.reduce((a, l) => a + Math.max(0, l.neighbors), 0)
   totals.neighbors = 0
   const hlc = net.Hout.reduce((a, h) => a + h, 0)
-  return { losses, totals, hlc }
+  return { losses, totals, hlc, temps }
 }
 
 function emptyLoss(): RoomLoss {
@@ -1259,10 +1351,10 @@ export function simulate(house: House, zones: ZoneModel): SimulationResult {
       level: 'info',
       text: house.walls.length ? 'No closed rooms yet — connect the walls to enclose a space.' : 'Draw walls to enclose a room and start simulating.',
     })
-    return { zones, on: null, off: null, losses: [], lossTotals: empty, hlc: 0, warnings, sampleCount: 0, solarByRoom: [], solarByWindow: {}, fanPower: 0, pvKwp: 0, prices: makePrices(house.simulation) }
+    return { zones, on: null, off: null, losses: [], lossTotals: empty, designTemps: [], hlc: 0, warnings, sampleCount: 0, solarByRoom: [], solarByWindow: {}, fanPower: 0, pvKwp: 0, prices: makePrices(house.simulation) }
   }
   const net = buildNetwork(house, rooms)
-  const { losses, totals, hlc } = steadyLosses(house, net)
+  const { losses, totals, hlc, temps } = steadyLosses(house, net)
   const src = house.heatSources[0]
 
   const wetHeating = house.radiators.some((r) => !isElectricRadiator(r)) || rooms.some((r) => r.ufh)
@@ -1344,6 +1436,7 @@ export function simulate(house: House, zones: ZoneModel): SimulationResult {
     off,
     losses,
     lossTotals: totals,
+    designTemps: temps,
     hlc,
     warnings,
     sampleCount: on.times.length,

@@ -136,7 +136,7 @@ describe('the store', () => {
     delete (h.building as Record<string, unknown>).summer
     for (const r of h.radiators as Record<string, unknown>[]) delete r.kind
     const n = normalize(h as never)
-    expect(n.version).toBe(6)
+    expect(n.version).toBe(7)
     expect(n.radiators[0].kind).toBe('panel')
     expect(runAnnual(n)!.totals.heat).toBeGreaterThan(5000)
   })

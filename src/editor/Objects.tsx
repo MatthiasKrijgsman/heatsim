@@ -1,9 +1,9 @@
 import { useMemo } from 'react'
 import { Edges, Line } from '@react-three/drei'
 import type { ThreeEvent } from '@react-three/fiber'
-import type { HeatSource, HeatSourceType, Opening, Radiator, Vec2, Wall } from '../model/types'
+import type { HeatSource, HeatSourceType, Level, Opening, Radiator, Vec2, Wall } from '../model/types'
 import { isElectricRadiator } from '../model/defaults'
-import { levelElevation, openingSpan, wallLength } from '../model/geometry'
+import { basementDepth, levelElevation, openingSpan, wallLength } from '../model/geometry'
 import { useStore } from '../store/useStore'
 import { useSimulation, useTimeIndex } from '../store/useSimulation'
 import { ACCENT, WALL_STYLES, WARM } from '../ui/colors'
@@ -62,6 +62,8 @@ interface Piece {
   y: number
   w: number
   h: number
+  /** sticks out above the garden */
+  above?: boolean
 }
 
 /**
@@ -94,20 +96,36 @@ function wallPieces(wall: Wall, openings: Opening[], height: number, fullHeight:
   return pieces
 }
 
+/** Cut the pieces of a basement wall at garden level: soil below, open air above. */
+function splitAtGround(pieces: Piece[], line: number): Piece[] {
+  return pieces.flatMap((p) => {
+    const lo = p.y - p.h / 2
+    const hi = p.y + p.h / 2
+    if (hi <= line + 1e-3) return [p]
+    const top = { ...p, y: (Math.max(lo, line) + hi) / 2, h: hi - Math.max(lo, line), above: true }
+    return lo >= line - 1e-3 ? [top] : [{ ...p, y: (lo + line) / 2, h: line - lo }, top]
+  })
+}
+
 function WallMesh({ wall, openings, view, plan }: { wall: Wall; openings: Opening[]; view: LevelView; plan: boolean }) {
   const { selected, hovered, handlers } = useInteractive('wall', wall.id, view.active)
   const L = wallLength(wall)
   const angle = Math.atan2(wall.b.y - wall.a.y, wall.b.x - wall.a.x)
   const mid: [number, number, number] = [(wall.a.x + wall.b.x) / 2, 0, (wall.a.y + wall.b.y) / 2]
   const style = WALL_STYLES[wall.exposure]
-  const base = view.active ? style.fill : style.inactive
-  const color = selected ? '#cfe2fb' : hovered ? (wall.exposure === 'outside' ? '#f1f5fb' : style.inactive) : base
+  const colorOf = (exposure: Wall['exposure']) => {
+    const st = WALL_STYLES[exposure]
+    return selected ? '#cfe2fb' : hovered ? (exposure === 'outside' ? '#f1f5fb' : st.inactive) : view.active ? st.fill : st.inactive
+  }
   // Boundary walls are a touch bigger so their colour wins at shared corners (no z-fighting).
   const grow = style.inflate
   const hitDepth = Math.max(wall.thickness, 0.34)
   const pieces = useMemo(
-    () => wallPieces(wall, openings, view.displayHeight, view.level.height, plan),
-    [wall, openings, view.displayHeight, view.level.height, plan],
+    () => {
+      const all = wallPieces(wall, openings, view.displayHeight, view.level.height, plan)
+      return wall.exposure === 'ground' && view.level.basement ? splitAtGround(all, basementDepth(view.level)) : all
+    },
+    [wall, openings, view.displayHeight, view.level, plan],
   )
   if (wall.open)
     return (
@@ -133,8 +151,8 @@ function WallMesh({ wall, openings, view, plan }: { wall: Wall; openings: Openin
       {pieces.map((p, i) => (
         <mesh key={i} position={[p.x, p.y + grow / 2, 0]} castShadow receiveShadow>
           <boxGeometry args={[p.w + grow, p.h + grow, wall.thickness + grow]} />
-          <meshStandardMaterial color={color} roughness={0.9} metalness={0} />
-          <Edges threshold={20} color={selected ? ACCENT : style.edge} />
+          <meshStandardMaterial color={colorOf(p.above ? 'outside' : wall.exposure)} roughness={0.9} metalness={0} />
+          <Edges threshold={20} color={selected ? ACCENT : p.above ? WALL_STYLES.outside.edge : style.edge} />
         </mesh>
       ))}
       {/* Invisible, fatter pick target: thin walls are easy to hit, especially in plan view. */}
@@ -159,7 +177,7 @@ export function OpeningMesh({
 }: {
   opening: Opening
   wall: Wall
-  view: { active: boolean; displayHeight: number; level: { height: number } }
+  view: { active: boolean; displayHeight: number; level: Pick<Level, 'height' | 'basement' | 'depth'> }
   plan: boolean
   ghost?: boolean
   invalid?: boolean
@@ -211,6 +229,14 @@ export function OpeningMesh({
           </mesh>
           {!isWindow && <DoorSwing width={w} thickness={t} color={ghost ? accent : edge} />}
         </group>
+      )}
+      {/* light well in the garden, in front of glass below garden level */}
+      {!ghost && !plan && wall.exposure === 'ground' && view.level.basement && outwardSign !== 0 && opening.sill < basementDepth(view.level) - 0.01 && (
+        <mesh position={[x, basementDepth(view.level) + 0.01, outwardSign * (t / 2 + 0.3)]}>
+          <boxGeometry args={[w + 0.2, 0.02, 0.6]} />
+          <meshStandardMaterial color="#8b93a0" roughness={0.8} />
+          <Edges color="#5b6370" />
+        </mesh>
       )}
       {/* canopy / overhang above the window */}
       {!ghost && !plan && isWindow && opening.overhang > 0 && outwardSign !== 0 && top + opening.overhangGap < view.displayHeight && (

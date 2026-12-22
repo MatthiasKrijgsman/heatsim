@@ -17,8 +17,14 @@ export interface Level {
   name: string
   /** floor-to-floor height, metres (also the wall height on this level) */
   height: number
-  /** below ground: its outer walls stand against soil */
+  /** below ground: its floor lies on soil, and so do its walls marked as standing against soil */
   basement?: boolean
+  /** basement: how far its floor lies below the garden, metres (at most its height; less leaves it sticking out) */
+  depth?: number
+  /** basement: U-value of the floor slab without the soil, W/(m²·K) */
+  floorU?: number
+  /** basement: U-value of the floor between it and the rooms above, W/(m²·K) */
+  ceilingU?: number
   /** plan image to trace over (photo or scan of a floor plan) */
   underlay?: Underlay
 }
@@ -49,6 +55,9 @@ export interface WallLayer {
 
 /** What lies on the far side of an exterior surface. */
 export type Boundary = 'outside' | 'neighbour' | 'unheated' | 'ground'
+
+/** Kinds of soil with the thermal properties of EN ISO 13370. */
+export type SoilType = 'clay' | 'sand' | 'rock'
 
 export interface Wall {
   id: string
@@ -436,6 +445,8 @@ export interface BuildingSettings {
   floorBoundary: 'ground' | Boundary
   /** what's above the top floor: the roof (outside), a heated apartment or an unheated loft */
   roofBoundary: Boundary
+  /** what the ground around a basement is made of */
+  soil: SoilType
   /** defaults for newly drawn roof sections */
   roof: RoofSettings
   /** uncontrolled air leakage, air changes per hour */
@@ -579,7 +590,7 @@ export interface HeatingSchedule {
 }
 
 export interface House {
-  version: 6
+  version: 7
   name: string
   levels: Level[]
   walls: Wall[]

@@ -40,7 +40,15 @@ Rooms are detected automatically from closed walls. Click a room (or its label) 
 
 **Several things at once.** Shift+click, or `⌘A` for a whole floor, selects walls, radiators and devices together. Drag them, turn or mirror them, duplicate or delete them. The icon in a room's header selects the room with its walls and contents. *Whole house* in the Building tab turns or mirrors everything.
 
-**Extensions, stairs and open plans.** The Add menu has a garage and a conservatory (draw them against the house; walls that are already there are reused), a basement, stairs and open floors through which warm air rises, and an open division that splits one open space into two rooms without a wall.
+**Extensions, stairs and open plans.** The Add menu has a garage and a conservatory (draw them against the house; walls that are already there are reused), a basement (see below), stairs and open floors through which warm air rises, and an open division that splits one open space into two rooms without a wall.
+
+**Basement.** *Basement* in the Add menu, or *Add basement* in the Building tab, puts a cellar under the outer walls. It starts as unheated storage; select the room and change its use to live in it. The Building tab then has a *Basement* section:
+
+- *Depth below ground*: less than the floor height leaves the top of the basement above the garden. That part faces outside air.
+- *Floor* and *ceiling U-value*: the slab, and the floor between the basement and the rooms above.
+- *Soil* (under Advanced): clay, sand or rock.
+
+Windows below the garden get a light well and lose part of their light. For a side that opens onto a lower garden, set that wall's *Other side* to *Outside*. In 3D the garden hides the basement; pick it in the floor picker to see it.
 
 **Wall layers.** *Build it up from layers* in a wall's settings calculates its U-value and thickness from materials.
 
@@ -109,6 +117,8 @@ Everything below is in the Add menu (`E`).
 
 - **Rooms** (`src/sim/zones.ts`): each floor's walls are rasterised onto a 10 cm grid that all floors share. Everything reachable from the border is outside; each other enclosed region is a room. Both faces of each wall are sampled to find which zones it separates, which gives exterior wall areas and room-to-room contact areas. Windows and doors replace their share of the wall they sit in: on exterior walls with their own U-value, on interior walls by changing the room-to-room coupling. Stacking the grids gives the ceiling/floor contact between rooms on adjacent floors. It also gives roof area (no room above), ground-floor area, and overhanging floor area (no room below).
 - **Thermal network** (`src/sim/simulate.ts`): one lumped node per room (heat capacity from the thermal mass class). Each room is linked to the outside air (walls, windows, doors, roof, overhangs, ventilation), the ground (ground floor) and neighbouring rooms (interior walls and doors, floors between storeys). Integrated with explicit Euler steps; results are sampled every 10 minutes. The room breakdown includes heat flowing to neighbouring rooms kept cooler.
+- **Basements** (`src/sim/ground.ts`): soil insulates, so a basement loses less heat than its U-values suggest. Walls and floor in the ground get an effective U-value after EN ISO 13370, from their own insulation, the depth, the size and edge length of the floor, and the kind of soil. Each surface also has a node of half a metre of soil that stores heat, so a basement reacts over days. Behind it lies a soil temperature: the yearly mean outside, plus the part of the summer-winter swing that reaches that depth, a month late. In a test against a detailed two-dimensional soil model the yearly losses agree within 6 %. No draughts come in through walls in the ground. Ground floors at garden level keep the simpler link to the ground temperature. Groundwater is not modelled.
+- **Unheated rooms** (`settledTemps` in `simulate.ts`): the heat loss at the design temperature uses the temperature an unheated cellar or garage settles at, on heat from the rooms around it. The rooms above a cold basement need that much more heating. Indoor averages leave unheated rooms out.
 - **Sun** (`src/sim/solar.ts`): the sun's position comes from latitude, month and hour of the day. Clear-sky light is reduced by cloud cover, which also turns direct light into diffuse light. Each window gets direct light by its compass facing, plus diffuse light from the sky and the ground. The heat entering the room is glass area (80 % of the opening) × g-value × that light. In 3D the light follows the sun at the playhead, and a compass shows north and the sun's direction. The Climate tab sets month, cloud cover, latitude and which way north is.
 - **Shading** (`shadedIrradiance` in `solar.ts`): a horizontal overhang shades part of the window height. The shaded share follows the sun's profile angle, so overhangs block the high summer sun but let in the low winter sun. They also reduce the sky the window sees. A horizon obstruction blocks direct sun below its angle. Blinds take a fixed share off.
 - **Underfloor heating** (`ufhCoefficients` in `physics.ts`): each heated floor is its own thermal node, the screed. Water heats the screed through a pipe-spacing-dependent conductance (EN 1264-style values, 4–9 W/m²K). The screed heats the room through the floor covering and the surface (10.8 W/m²K). The screed's heat capacity (130 kJ/m²K wet, 35 dry) makes it slow to react and keeps it giving off heat after the water stops. A room thermostat opens the loop. Checks flag rooms where the floor surface would need to exceed 29 °C (33 °C in warm rooms such as bathrooms).
@@ -118,7 +128,7 @@ Everything below is in the Add menu (`E`).
 - **Schedule**: outside comfort hours every room's setpoint drops by the setback. Comfort (hours more than 1 K below setpoint) is only judged during comfort hours. The charts show the thermostat line.
 - **Air exchange** (`airConductance` in `physics.ts`): infiltration (uncontrolled leakage) plus the ventilation system: natural, mechanical exhaust, or balanced with heat recovery (MVHR). Heat recovery takes its efficiency off the ventilation loss. Mechanical systems use fan electricity (specific fan power × airflow), which counts in the cost.
 - **Heating** (`src/sim/physics.ts`): radiators follow EN 442 (`Q = Q50 · (ΔT/50)^1.3`) and are throttled by a thermostatic valve per room. The flow temperature is fixed or weather-compensated. The heat pump COP is a fraction of Carnot, and its capacity drops in cold weather. The gas boiler gains condensing efficiency at low return temperatures.
-- Each change runs two scenarios: **heating on** and **heating off**. Both start at the setpoint.
+- Each change runs two scenarios: **heating on** and **heating off**. Both start at the setpoint, and unheated rooms at the temperature they settle at.
 
 - **Hot water, cooling and the car** (`integrate` in `simulate.ts`): the tank is one node with standing losses that is drained by a daily tap profile. Air conditioners and floor cooling run above the cooling temperature. Opened windows add a large air exchange while the room is warm and it is cooler outside. Flexible loads (tank, car, battery) can follow surplus solar power or the cheapest hours.
 - **Prices** (`src/sim/prices.ts`): every step has its own electricity and gas price. *Cost* is heating, hot water, cooling and fans at full price; *bill* is what the meters charge for everything, minus solar power sold.
@@ -132,7 +142,7 @@ Everything below is in the Add menu (`E`).
 
 ```
 src/model/      types.ts (House = everything persisted), defaults.ts (presets, sample), geometry.ts (snapping, projection, levels, openings)
-src/sim/        zones.ts → simulate.ts, physics.ts (pure functions, no React)
+src/sim/        zones.ts → simulate.ts, physics.ts, ground.ts (pure functions, no React)
 src/store/      useStore.ts (zustand: house + undo history + UI state), useSimulation.ts (memoised run)
 src/editor/     Scene, Floors (temperature texture per floor), Objects (walls with openings, radiators, source), ToolLayer (drawing/dragging),
                 display.ts (which floors are visible and how tall), overlay (DOM labels)
@@ -145,6 +155,6 @@ src/ui/         Chrome (top bar, tools), AddMenu + addItems (everything that can
 1. Add the type and an array for it to `House` in `src/model/types.ts`, with defaults in `defaults.ts`. Give it a `levelId` if it sits on a floor.
 2. Account for it in `zones.ts` (geometry → areas/contacts) and `simulate.ts` (network and losses).
 3. Render it in `src/editor/Objects.tsx`, add a tool in `ToolLayer.tsx` and an entry in `ui/addItems.tsx`, and add an inspector that `ui/RightPanel.tsx` routes to.
-4. If saved files need changing, migrate older saves in `normalize()` (`src/store/useStore.ts`). Older saves are upgraded there: v1 had a single storey and no openings; v2 had one air-change rate and no sun settings; v3 had no surroundings, roof shapes, window shading or schedule.
+4. If saved files need changing, migrate older saves in `normalize()` (`src/store/useStore.ts`). Older saves are upgraded there: v1 had a single storey and no openings; v2 had one air-change rate and no sun settings; v3 had no surroundings, roof shapes, window shading or schedule; v6 had only fully sunken basements.
 
 Projects are saved to `localStorage` automatically. Use the top bar to export or import them as `.heatsim.json`.

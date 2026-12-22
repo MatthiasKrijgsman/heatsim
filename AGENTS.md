@@ -37,7 +37,7 @@ Layering: `model` ← `sim` ← `store` ← `editor`/`ui`. Keep `model/` and `si
 ## How the simulation works
 
 1. **Zones** (`sim/zones.ts`, `detectZones`). Each level's walls are rasterised onto a shared 10 cm grid. A flood fill from the border marks outside, and the remaining connected components become rooms. Wall faces are sampled to find contacts (exterior, neighbour, unheated, room-to-room). Stacking levels gives the floor/ceiling links, ground, roof and overhang areas. Roof sections and gable ends are assigned to rooms by the cells they cover.
-2. **Network** (`sim/simulate.ts`, `buildNetwork`). A lumped RC model with one air node per room, plus a screed node for each underfloor-heated room. Conductances go to outside (time-varying), ground, neighbour and unheated boundaries, and between rooms. The model also includes solar gains through windows (with shading), internal gains, ventilation with heat recovery, and PV arrays.
+2. **Network** (`sim/simulate.ts`, `buildNetwork`). A lumped RC model with one air node per room, plus a screed node for each underfloor-heated room. Conductances go to outside (time-varying), ground, neighbour and unheated boundaries, and between rooms. Basement floors and walls against soil go through `soil` nodes instead (`sim/ground.ts`, EN ISO 13370). The model also includes solar gains through windows (with shading), internal gains, ventilation with heat recovery, and PV arrays.
 3. **Integration** (`integrate`). Explicit Euler with `dt = min(maxDt, 0.2 · fastest τ)`. It is shared by the 48 h scenarios and the annual run, and takes a pluggable `Climate` (`sim/climate.ts`: outside temperature, ground temperature, sun) plus a `Recorder` (`sample`/`step` callbacks).
    - Radiators follow EN 442 (`Q50·(ΔT/50)^1.3`) with TRV proportional valves.
    - The flow temperature is weather-compensated.
@@ -60,7 +60,7 @@ Layering: `model` ← `sim` ← `store` ← `editor`/`ui`. Keep `model/` and `si
 
 ### Changing the data model
 
-`House` is versioned (currently `version: 6`) and saved to localStorage under `heatsim.house.v1`. When you add or rename fields:
+`House` is versioned (currently `version: 7`) and saved to localStorage under `heatsim.house.v1`. When you add or rename fields:
 
 1. Add them to `model/types.ts`.
 2. Give them defaults in `model/defaults.ts`, both in the constants and in `sampleHouse()` / `emptyHouse()` where relevant.

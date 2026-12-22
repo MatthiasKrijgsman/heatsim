@@ -137,7 +137,8 @@ export function Scene() {
   const levels = useStore((s) => s.house.levels)
   const active = useStore((s) => s.activeLevelId)
   // The grid is the garden; while working in a basement it lies on the basement floor.
-  const ground = levels.find((l) => l.id === active)?.basement ? 0 : groundElevation(levels)
+  const inBasement = !!levels.find((l) => l.id === active)?.basement
+  const ground = inBasement ? 0 : groundElevation(levels)
   return (
     <Canvas
       shadows
@@ -150,6 +151,13 @@ export function Scene() {
     >
       <Cameras />
       <SunLight />
+      {/* The garden hides the basement under it: this plane only writes depth, so the page background stays. */}
+      {ground > 0 && view === '3d' && (
+        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, ground - 0.006, 0]} renderOrder={-1}>
+          <planeGeometry args={[400, 400]} />
+          <meshBasicMaterial colorWrite={false} />
+        </mesh>
+      )}
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, ground - 0.002, 0]} receiveShadow visible={view === '3d'}>
         <planeGeometry args={[400, 400]} />
         <shadowMaterial opacity={0.07} />

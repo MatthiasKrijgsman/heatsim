@@ -1,7 +1,7 @@
 import type { House, HeatSourceType } from '../model/types'
 import { annualClimate } from './climate'
 import { gasCo2PerKwh } from '../model/gas'
-import { addUse, buildNetwork, createPvLedger, emptyPvTotals, emptyUse, integrate, steadyLosses, USE_KEYS, WOOD_CO2, type EnergyUse, type PvTotals } from './simulate'
+import { addUse, buildNetwork, createPvLedger, emptyPvTotals, emptyUse, integrate, livedInArea, steadyLosses, USE_KEYS, WOOD_CO2, type EnergyUse, type PvTotals } from './simulate'
 import { detectZones } from './zones'
 
 /**
@@ -102,7 +102,8 @@ export function runAnnual(house: House): AnnualResult | null {
   const { losses } = steadyLosses(house, net)
   const climate = annualClimate(s)
   const n = rooms.length
-  const totalArea = rooms.reduce((a, r) => a + r.area, 0) || 1
+  const lived = livedInArea(rooms)
+  const totalArea = lived.reduce((a, b) => a + b, 0) || 1
 
   const hourlyHeat = new Float64Array(HOURS) // J
   const hourlyOut = new Float64Array(HOURS) // °C·s
@@ -167,7 +168,7 @@ export function runAnnual(house: House): AnnualResult | null {
         hourlyOut[h] += v.tOut * v.dt
         hourlyDt[h] += v.dt
         let avg = 0
-        for (let i = 0; i < n; i++) avg += v.T[i] * rooms[i].area
+        for (let i = 0; i < n; i++) avg += v.T[i] * lived[i]
         dayIn[d] += (avg / totalArea) * v.dt
         dayOut[d] += v.tOut * v.dt
         dayDt[d] += v.dt
@@ -265,7 +266,7 @@ export function runAnnual(house: House): AnnualResult | null {
       peakLoad,
       peakOutside,
       peakGrid,
-      floorArea: rooms.reduce((a, r) => a + (r.heated ? r.area : 0), 0) || totalArea,
+      floorArea: totalArea,
       overheat: sum('overheat'),
       underheated: sum('underheated'),
       minIndoor,
