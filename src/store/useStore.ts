@@ -1,5 +1,11 @@
 import { create } from 'zustand'
 import type {
+  Device,
+  Dormer,
+  Obstacle,
+  RoofWindow,
+  Stairwell,
+  HeatSourceType,
   BatterySettings,
   BuildingSettings,
   HeatSource,
@@ -17,18 +23,28 @@ import type {
   Vec2,
   Wall,
 } from '../model/types'
-import { DEFAULT_LEVEL_HEIGHT, OPENING_BASE, emptyHouse, makeHeatSource, makeLevel, sampleHouse } from '../model/defaults'
+import { DEFAULT_LEVEL_HEIGHT, HEAT_SOURCES, OPENING_BASE, emptyHouse, makeHeatSource, makeLevel, sampleHouse } from '../model/defaults'
+import { GROUPABLE, duplicateGroup, removeObjects } from '../model/edit'
+import { detectZones } from '../sim/zones'
+import type { Fix } from '../sim/simulate'
+import { applyFix } from '../sim/sizing'
 import { clampOpeningOffset, eq, uid } from '../model/geometry'
-import { sectionOverLevel } from '../model/roof'
+import { fitRoof, sectionOverLevel } from '../model/roof'
 
-export type Tool = 'select' | 'wall' | 'room' | 'window' | 'door' | 'radiator' | 'heatSource' | 'roof' | 'pv'
+export type Tool =
+  | 'select' | 'wall' | 'room' | 'divider' | 'window' | 'door' | 'radiator' | 'heatSource' | 'device'
+  | 'stairs' | 'addon' | 'obstacle' | 'roof' | 'pv' | 'roofWindow' | 'dormer' | 'calibrate'
+/** Tools that work on roof slopes. */
+export const ROOF_TOOLS: ReadonlySet<Tool> = new Set<Tool>(['roof', 'pv', 'roofWindow', 'dormer'])
 export type ViewMode = '3d' | 'plan'
 export type Scenario = 'on' | 'off'
-export type PanelTab = 'inspector' | 'building' | 'simulation'
+export type PanelTab = 'inspector' | 'building' | 'energy' | 'simulation'
+/** Full-screen helpers over the editor. */
+export type Dialog = 'start' | 'decide' | 'report' | null
 
 const STORAGE_KEY = 'heatsim.house.v1'
 /** Version written by normalize(); saves and exports up to this version can be opened. */
-export const HOUSE_VERSION = 5
+export const HOUSE_VERSION = 6
 const HISTORY_LIMIT = 100
 
 interface State {
@@ -39,9 +55,16 @@ interface State {
   gestureStart: House | null
 
   tool: Tool
+  /** which kind of thing the tool places, e.g. 'fan' for a fan radiator */
+  variant: string | null
+  /** plan view: show wall lengths */
+  dimensions: boolean
+  dialog: Dialog
   view: ViewMode
   activeLevelId: string
   selection: Selection | null
+  /** more than one object selected (Shift+click); empty otherwise */
+  group: Selection[]
   hover: Selection | null
   panelTab: PanelTab
   gridSize: number
@@ -65,6 +88,12 @@ interface State {
   dockOpen: boolean
 }
 
+/** House lists whose items can be patched with `updateItem`. */
+export type ItemList = 'devices' | 'roofWindows' | 'dormers' | 'stairwells' | 'obstacles'
+type ItemOf<K extends ItemList> = K extends 'devices' ? UnionPatch<Device> : House[K][number]
+/** Any field of any member of a union. */
+type UnionPatch<T> = { [K in T extends unknown ? keyof T : never]: T extends unknown ? (K extends keyof T ? T[K] : never) : never }
+
 interface Actions {
   commit: (fn: (h: House) => House) => void
   beginGesture: () => void
@@ -73,7 +102,13 @@ interface Actions {
   undo: () => void
   redo: () => void
 
-  setTool: (tool: Tool) => void
+  setTool: (tool: Tool, variant?: string | null) => void
+  setDimensions: (v: boolean) => void
+  setDialog: (d: Dialog) => void
+  /** add to or take out of the multi-selection */
+  toggleSelect: (sel: Selection) => void
+  selectGroup: (sels: Selection[]) => void
+  duplicateSelection: () => void
   setView: (view: ViewMode) => void
   setActiveLevel: (id: string) => void
   select: (sel: Selection | null) => void
@@ -94,6 +129,17 @@ interface Actions {
   addLevel: (copyWalls: boolean) => void
   updateLevel: (id: string, patch: Partial<Level>) => void
   deleteLevel: (id: string) => void
+  addBasement: () => void
+  /** replace the roofs on a floor by sections that follow its outline */
+  fitRoofTo: (levelId: string) => void
+  runFix: (fix: Fix) => void
+  addDevice: (d: Device) => void
+  addRoofWindow: (w: RoofWindow) => void
+  addDormer: (d: Dormer) => void
+  addStairwell: (s: Stairwell) => void
+  addObstacle: (o: Obstacle) => void
+  /** change one device, roof window, dormer, stairwell or obstacle */
+  updateItem: <K extends ItemList>(list: K, id: string, patch: Partial<ItemOf<K>>) => void
   addWalls: (walls: Wall[]) => void
   updateWall: (id: string, patch: Partial<Wall>) => void
   updateWalls: (levelId: string, patch: Partial<Wall>) => void
@@ -112,7 +158,7 @@ interface Actions {
   addPv: (p: PvArray) => void
   updatePv: (id: string, patch: Partial<PvArray>) => void
   updateRadiator: (id: string, patch: Partial<Radiator>) => void
-  placeHeatSource: (levelId: string, p: Vec2) => void
+  placeHeatSource: (levelId: string, p: Vec2, type?: HeatSourceType) => void
   updateHeatSource: (id: string, patch: Partial<HeatSource>) => void
   updateBuilding: (patch: Partial<BuildingSettings>) => void
   updateBattery: (patch: Partial<BatterySettings>) => void
@@ -125,6 +171,9 @@ interface Actions {
   loadSample: () => void
 }
 
+/** True when the app opens with nothing saved yet. */
+let firstVisit = false
+
 function loadInitial(): House {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
@@ -135,6 +184,7 @@ function loadInitial(): House {
   } catch {
     /* ignore corrupt storage */
   }
+  firstVisit = true
   return sampleHouse()
 }
 
@@ -148,6 +198,7 @@ type AnyHouse = Omit<Partial<House>, 'building'> & {
  * v1: single storey, no openings. v2: one air-change rate, no sun/site, no window g-values.
  * v3: no boundaries (party walls), roof shape, window shading or heating schedule.
  * v4: one roof shape for the whole top floor instead of drawn roof sections.
+ * v5: no devices, roof windows, dormers, stairs, obstacles, room types or tariffs; radiators and heat sources of fewer kinds.
  */
 export function normalize(input: AnyHouse): House {
   const base = emptyHouse()
@@ -170,6 +221,8 @@ export function normalize(input: AnyHouse): House {
   }
   const walls = (input.walls ?? []).map((w) => ({ ...w, levelId: lvl(w.levelId), exposure: w.exposure ?? 'outside' }))
   const wallIds = new Set(walls.map((w) => w.id))
+  const roofIds = new Set((input.roofs ?? []).filter((r) => known.has(r.levelId)).map((r) => r.id))
+  const onRoof = <T extends { roofId: string }>(items: T[] | undefined): T[] => (items ?? []).filter((p) => roofIds.has(p.roofId))
   return {
     ...base,
     name: input.name ?? base.name,
@@ -179,11 +232,17 @@ export function normalize(input: AnyHouse): House {
     openings: (input.openings ?? [])
       .filter((o) => wallIds.has(o.wallId))
       .map((o) => ({ ...OPENING_BASE, ...o, gValue: o.gValue ?? (o.kind === 'window' ? 0.6 : 0) })),
-    radiators: (input.radiators ?? []).map((r) => ({ ...r, levelId: lvl(r.levelId) })),
+    radiators: (input.radiators ?? []).map((r) => ({ ...r, kind: r.kind ?? 'panel', levelId: lvl(r.levelId) })),
     heatSources: (input.heatSources ?? []).map((s) => ({ ...makeHeatSource(lvl(s.levelId), s.position, s.type), ...s, levelId: lvl(s.levelId) })),
-    roomTags: (input.roomTags ?? []).map((t) => ({ ...t, levelId: lvl(t.levelId) })),
+    roomTags: (input.roomTags ?? []).map((t) => ({ ...t, levelId: lvl(t.levelId), ...(t.ufh ? { ufh: { ...t.ufh, surface: t.ufh.surface ?? 'floor' } } : {}) })),
     battery: { ...base.battery, ...input.battery },
-    pvArrays: (input.pvArrays ?? []).filter((p) => (input.roofs ?? []).some((r) => r.id === p.roofId)),
+    pvArrays: onRoof(input.pvArrays),
+    roofWindows: onRoof(input.roofWindows),
+    dormers: onRoof(input.dormers),
+    stairwells: (input.stairwells ?? []).filter((x) => known.has(x.levelId)),
+    obstacles: input.obstacles ?? [],
+    devices: (input.devices ?? []).map((d) => ({ ...d, levelId: lvl(d.levelId) })),
+    upgradeCosts: input.upgradeCosts ?? {},
     roofs: input.roofs
       ? input.roofs.filter((r) => known.has(r.levelId))
       : // v4 and older had one roof over the top floor's outline.
@@ -199,12 +258,14 @@ export function normalize(input: AnyHouse): House {
       ...building,
       ventilation: { ...base.building.ventilation, ...building.ventilation },
       roof: { ...base.building.roof, ...building.roof },
+      summer: { ...base.building.summer, ...building.summer },
     },
     simulation: {
       ...base.simulation,
       ...input.simulation,
       ...migrateGas(input.simulation as (Partial<SimulationSettings> & { gasPrice?: number; gasCo2?: number }) | undefined),
       schedule: { ...base.simulation.schedule, ...input.simulation?.schedule },
+      tariff: { ...base.simulation.tariff, ...input.simulation?.tariff },
     },
   }
 }
@@ -248,11 +309,15 @@ export const useStore = create<State & Actions>()((set, get) => ({
   gestureStart: null,
 
   tool: 'select',
+  variant: null,
+  dimensions: true,
+  dialog: firstVisit ? 'start' : null,
   view: '3d',
   activeLevelId: initialHouse.levels[initialHouse.levels.length - 1].id,
   selection: null,
+  group: [],
   hover: null,
-  panelTab: 'simulation',
+  panelTab: 'inspector',
   gridSize: 0.25,
   snap: true,
   cutaway: true,
@@ -285,27 +350,51 @@ export const useStore = create<State & Actions>()((set, get) => ({
     set((s) => {
       const prev = s.past[s.past.length - 1]
       if (!prev) return s
-      return { house: prev, past: s.past.slice(0, -1), future: [s.house, ...s.future], selection: null, ...keepLevel(prev, s.activeLevelId) }
+      return { house: prev, past: s.past.slice(0, -1), future: [s.house, ...s.future], selection: null, group: [], ...keepLevel(prev, s.activeLevelId) }
     }),
   redo: () =>
     set((s) => {
       const next = s.future[0]
       if (!next) return s
-      return { house: next, past: [...s.past, s.house], future: s.future.slice(1), selection: null, ...keepLevel(next, s.activeLevelId) }
+      return { house: next, past: [...s.past, s.house], future: s.future.slice(1), selection: null, group: [], ...keepLevel(next, s.activeLevelId) }
     }),
 
-  setTool: (tool) =>
+  setTool: (tool, variant = null) =>
     set((s) => ({
       tool,
+      variant,
       hover: null,
-      ...(tool !== 'select' ? { selection: null } : {}),
+      ...(tool !== 'select' ? { selection: null, group: [] } : {}),
+      // Tracing a plan image is done from above.
+      ...(tool === 'calibrate' ? { view: 'plan' as const } : {}),
       // Roof and PV tools work in roof mode; building tools leave it.
-      editRoof: tool === 'roof' || tool === 'pv' ? true : tool === 'select' ? s.editRoof : false,
-      ...((tool === 'roof' || tool === 'pv') && !s.editRoof ? { activeLevelId: s.house.levels[s.house.levels.length - 1].id } : {}),
+      editRoof: ROOF_TOOLS.has(tool) ? true : tool === 'select' ? s.editRoof : false,
+      ...(ROOF_TOOLS.has(tool) && !s.editRoof ? { activeLevelId: s.house.levels[s.house.levels.length - 1].id } : {}),
     })),
   setView: (view) => set({ view }),
-  setActiveLevel: (activeLevelId) => set((s) => (s.activeLevelId === activeLevelId ? s : { activeLevelId, selection: null, hover: null })),
-  select: (selection) => set(selection ? { selection, panelTab: 'inspector' } : { selection }),
+  setActiveLevel: (activeLevelId) => set((s) => (s.activeLevelId === activeLevelId ? s : { activeLevelId, selection: null, group: [], hover: null })),
+  setDimensions: (dimensions) => set({ dimensions }),
+  setDialog: (dialog) => set({ dialog }),
+  select: (selection) => set(selection ? { selection, group: [], panelTab: 'inspector' } : { selection, group: [] }),
+  toggleSelect: (sel) =>
+    set((s) => {
+      if (!GROUPABLE.has(sel.kind)) return { selection: sel, group: [], panelTab: 'inspector' }
+      const same = (a: Selection) => a.kind === sel.kind && a.id === sel.id
+      const now = s.group.length ? s.group : s.selection && GROUPABLE.has(s.selection.kind) ? [s.selection] : []
+      const next = now.some(same) ? now.filter((a) => !same(a)) : [...now, sel]
+      return { panelTab: 'inspector', ...(next.length > 1 ? { group: next, selection: null } : { group: [], selection: next[0] ?? null }) }
+    }),
+  selectGroup: (group) => set(group.length > 1 ? { group, selection: null, panelTab: 'inspector' } : { group: [], selection: group[0] ?? null, panelTab: 'inspector' }),
+  duplicateSelection: () => {
+    const { group, selection, house, gridSize } = get()
+    const sels = group.length ? group : selection && GROUPABLE.has(selection.kind) ? [selection] : []
+    if (!sels.length) return
+    const step = Math.max(0.5, gridSize * 2)
+    const r = duplicateGroup(house, sels, step, step)
+    if (!r.sels.length) return
+    get().commit(() => r.house)
+    get().selectGroup(r.sels)
+  },
   setHover: (hover) => set({ hover }),
   setPanelTab: (panelTab) => set({ panelTab }),
   setGridSize: (gridSize) => set({ gridSize }),
@@ -317,7 +406,9 @@ export const useStore = create<State & Actions>()((set, get) => ({
       editRoof,
       selection: null,
       hover: null,
-      tool: editRoof ? (s.house.roofs.length ? 'select' : 'roof') : s.tool === 'roof' ? 'select' : s.tool,
+      group: [],
+      variant: null,
+      tool: editRoof ? (s.house.roofs.length ? 'select' : 'roof') : ROOF_TOOLS.has(s.tool) ? 'select' : s.tool,
       ...(editRoof ? { activeLevelId: s.house.levels[s.house.levels.length - 1].id } : {}),
     })),
   setScenario: (scenario) => set({ scenario }),
@@ -329,8 +420,11 @@ export const useStore = create<State & Actions>()((set, get) => ({
   addLevel: (copyWalls) => {
     const h = get().house
     const top = h.levels[h.levels.length - 1]
-    const level = makeLevel(h.levels.length === 1 ? 'First floor' : `Floor ${h.levels.length}`, top.height)
-    get().commit((h) => {
+    const above = h.levels.filter((l) => !l.basement).length
+    const level = makeLevel(above === 0 ? 'Ground floor' : above === 1 ? 'First floor' : `Floor ${above}`, top.basement ? DEFAULT_LEVEL_HEIGHT : top.height)
+    get().commit((h0) => {
+      // The roof stays on top of the house.
+      const h = { ...h0, roofs: h0.roofs.map((r) => (r.levelId === top.id ? { ...r, levelId: level.id } : r)) }
       if (!copyWalls) return { ...h, levels: [...h.levels, level] }
       const idMap = new Map<string, string>()
       const walls = h.walls
@@ -346,7 +440,48 @@ export const useStore = create<State & Actions>()((set, get) => ({
         .map((o) => ({ ...o, id: uid('o'), wallId: idMap.get(o.wallId)! }))
       return { ...h, levels: [...h.levels, level], walls: [...h.walls, ...walls], openings: [...h.openings, ...openings] }
     })
-    set({ activeLevelId: level.id, selection: null })
+    set({ activeLevelId: level.id, selection: null, group: [] })
+  },
+  addBasement: () => {
+    const h = get().house
+    const lowest = h.levels[0]
+    if (lowest.basement) return
+    const level: Level = { ...makeLevel('Basement', 2.4), basement: true }
+    const outline = mainOutline(h, lowest.id)
+    get().commit((h) => ({
+      ...h,
+      levels: [level, ...h.levels],
+      // Outer walls only: rooms above rarely line up with a cellar's.
+      walls: [
+        ...h.walls,
+        ...h.walls
+          .filter((w) => outline.walls.has(w.id))
+          .map((w) => ({ ...w, id: uid('w'), levelId: level.id, exposure: 'ground' as const, layers: undefined, uValue: Math.max(w.uValue, 0.5) })),
+      ],
+      // A cellar is rarely heated.
+      roomTags: outline.middle ? [...h.roomTags, { id: uid('t'), levelId: level.id, position: { ...outline.middle }, name: 'Basement', type: 'storage' as const }] : h.roomTags,
+    }))
+    set({ activeLevelId: level.id, selection: null, group: [] })
+  },
+  fitRoofTo: (levelId) =>
+    get().commit((h) => {
+      const roofs = fitRoof(h, levelId)
+      if (!roofs.length) return h
+      const old = h.roofs.filter((r) => r.levelId === levelId)
+      // One section stays the same section, so panels and dormers on it survive.
+      const keep = old.length === 1 && roofs.length === 1 ? [{ ...old[0], x0: roofs[0].x0, y0: roofs[0].y0, x1: roofs[0].x1, y1: roofs[0].y1 }] : roofs.map((r) => (old[0] ? { ...r, type: old[0].type, pitch: old[0].pitch, eaves: old[0].eaves, insulation: old[0].insulation } : r))
+      const ids = new Set([...h.roofs.filter((r) => r.levelId !== levelId), ...keep].map((r) => r.id))
+      return {
+        ...h,
+        roofs: [...h.roofs.filter((r) => r.levelId !== levelId), ...keep],
+        pvArrays: h.pvArrays.filter((p) => ids.has(p.roofId)),
+        roofWindows: h.roofWindows.filter((p) => ids.has(p.roofId)),
+        dormers: h.dormers.filter((p) => ids.has(p.roofId)),
+      }
+    }),
+  runFix: (fix) => {
+    if (fix.kind === 'select') return get().select(fix.target)
+    get().commit((h) => applyFix(h, fix))
   },
   updateLevel: (id, patch) => get().commit((h) => ({ ...h, levels: h.levels.map((l) => (l.id === id ? { ...l, ...patch } : l)) })),
   deleteLevel: (id) => {
@@ -354,12 +489,23 @@ export const useStore = create<State & Actions>()((set, get) => ({
     if (h0.levels.length <= 1) return
     get().commit((h) => {
       const next = withoutWalls(h, (w) => w.levelId === id)
+      const i = h.levels.findIndex((l) => l.id === id)
+      const below = h.levels[i - 1]
+      // Taking off the top floor lowers its roof onto the floor below, unless that has one of its own.
+      const lower = i === h.levels.length - 1 && below && !h.roofs.some((r) => r.levelId === below.id)
+      const roofs = lower ? h.roofs.map((r) => (r.levelId === id ? { ...r, levelId: below.id } : r)) : h.roofs.filter((r) => r.levelId !== id)
+      const roofIds = new Set(roofs.map((r) => r.id))
       return {
         ...next,
         levels: h.levels.filter((l) => l.id !== id),
+        roofs,
+        roofWindows: h.roofWindows.filter((p) => roofIds.has(p.roofId)),
+        dormers: h.dormers.filter((p) => roofIds.has(p.roofId)),
+        // Stairs up from the new top floor lead nowhere.
+        stairwells: h.stairwells.filter((x) => x.levelId !== id && !(i === h.levels.length - 1 && x.levelId === below?.id)),
+        devices: h.devices.filter((d) => d.levelId !== id),
         radiators: h.radiators.filter((r) => r.levelId !== id),
-        roofs: h.roofs.filter((r) => r.levelId !== id),
-        pvArrays: h.pvArrays.filter((p) => h.roofs.some((r) => r.id === p.roofId && r.levelId !== id)),
+        pvArrays: h.pvArrays.filter((p) => roofIds.has(p.roofId)),
         heatSources: h.heatSources.filter((s) => s.levelId !== id),
         roomTags: h.roomTags.filter((t) => t.levelId !== id),
       }
@@ -377,8 +523,8 @@ export const useStore = create<State & Actions>()((set, get) => ({
   copyOpening: (id) => {
     const o = get().house.openings.find((x) => x.id === id)
     if (!o) return
-    const { kind, width, height, sill, uValue, gValue, overhang, overhangGap, shading } = o
-    set({ copiedOpening: { kind, width, height, sill, uValue, gValue, overhang, overhangGap, shading } })
+    const { kind, width, height, sill, uValue, gValue, overhang, overhangGap, shading, autoScreen } = o
+    set({ copiedOpening: { kind, width, height, sill, uValue, gValue, overhang, overhangGap, shading, autoScreen } })
   },
   pasteOpening: (ids) => {
     const c = get().copiedOpening
@@ -406,6 +552,28 @@ export const useStore = create<State & Actions>()((set, get) => ({
     return count
   },
   addRadiator: (r) => get().commit((h) => ({ ...h, radiators: [...h.radiators, r] })),
+  addDevice: (d) => {
+    get().commit((h) => ({ ...h, devices: [...h.devices, d] }))
+    set({ selection: { kind: 'device', id: d.id }, group: [], panelTab: 'inspector', tool: 'select', variant: null })
+  },
+  addRoofWindow: (w) => {
+    get().commit((h) => ({ ...h, roofWindows: [...h.roofWindows, w] }))
+    set({ selection: { kind: 'roofWindow', id: w.id }, panelTab: 'inspector', tool: 'select' })
+  },
+  addDormer: (d) => {
+    get().commit((h) => ({ ...h, dormers: [...h.dormers, d] }))
+    set({ selection: { kind: 'dormer', id: d.id }, panelTab: 'inspector', tool: 'select' })
+  },
+  addStairwell: (x) => {
+    get().commit((h) => ({ ...h, stairwells: [...h.stairwells, x] }))
+    set({ selection: { kind: 'stairwell', id: x.id }, panelTab: 'inspector', tool: 'select', variant: null })
+  },
+  addObstacle: (o) => {
+    get().commit((h) => ({ ...h, obstacles: [...h.obstacles, o] }))
+    set({ selection: { kind: 'obstacle', id: o.id }, panelTab: 'inspector', tool: 'select', variant: null })
+  },
+  updateItem: (list, id, patch) =>
+    get().commit((h) => ({ ...h, [list]: (h[list] as { id: string }[]).map((o) => (o.id === id ? { ...o, ...patch } : o)) })),
   addRoof: (r) => {
     get().commit((h) => ({ ...h, roofs: [...h.roofs, r] }))
     set({ selection: { kind: 'roof', id: r.id }, panelTab: 'inspector', tool: 'select' })
@@ -426,7 +594,7 @@ export const useStore = create<State & Actions>()((set, get) => ({
   copyRadiator: (id) => {
     const r = get().house.radiators.find((x) => x.id === id)
     if (!r) return
-    set({ copiedRadiator: { width: r.width, height: r.height, ratedOutput: r.ratedOutput } })
+    set({ copiedRadiator: { kind: r.kind, width: r.width, height: r.height, ratedOutput: r.ratedOutput } })
   },
   pasteRadiator: (ids) => {
     const c = get().copiedRadiator
@@ -445,14 +613,15 @@ export const useStore = create<State & Actions>()((set, get) => ({
   },
   updateRadiator: (id, patch) =>
     get().commit((h) => ({ ...h, radiators: h.radiators.map((r) => (r.id === id ? { ...r, ...patch } : r)) })),
-  placeHeatSource: (levelId, p) => {
+  placeHeatSource: (levelId, p, type) => {
     const h = get().house
     if (h.heatSources.length) {
       const id = h.heatSources[0].id
-      get().updateHeatSource(id, { position: p, levelId })
+      // There is one heat source: placing another kind replaces it.
+      get().updateHeatSource(id, { position: p, levelId, ...(type && type !== h.heatSources[0].type ? { type, ...HEAT_SOURCES[type].preset } : {}) })
       set({ selection: { kind: 'heatSource', id }, panelTab: 'inspector' })
     } else {
-      const src = makeHeatSource(levelId, p)
+      const src = makeHeatSource(levelId, p, type)
       get().commit((h) => ({ ...h, heatSources: [src] }))
       set({ selection: { kind: 'heatSource', id: src.id }, panelTab: 'inspector' })
     }
@@ -471,27 +640,15 @@ export const useStore = create<State & Actions>()((set, get) => ({
       return { ...h, roomTags: [...h.roomTags, created] }
     }),
   deleteSelection: () => {
-    const sel = get().selection
-    if (!sel) return
-    get().commit((h) => {
-      switch (sel.kind) {
-        case 'wall':
-          return withoutWalls(h, (w) => w.id === sel.id)
-        case 'opening':
-          return { ...h, openings: h.openings.filter((o) => o.id !== sel.id) }
-        case 'radiator':
-          return { ...h, radiators: h.radiators.filter((r) => r.id !== sel.id) }
-        case 'heatSource':
-          return { ...h, heatSources: h.heatSources.filter((s) => s.id !== sel.id) }
-        case 'roof':
-          return { ...h, roofs: h.roofs.filter((r) => r.id !== sel.id), pvArrays: h.pvArrays.filter((p) => p.roofId !== sel.id) }
-        case 'pv':
-          return { ...h, pvArrays: h.pvArrays.filter((p) => p.id !== sel.id) }
-        default:
-          return h
-      }
-    })
-    if (sel.kind !== 'room') set({ selection: null })
+    const { selection: sel, group } = get()
+    if (group.length) {
+      get().commit((h) => removeObjects(h, group))
+      set({ group: [], selection: null })
+      return
+    }
+    if (!sel || sel.kind === 'room' || sel.kind === 'roofEnd') return
+    get().commit((h) => removeObjects(h, [sel]))
+    set({ selection: null })
   },
   rename: (name) => get().commit((h) => ({ ...h, name })),
   loadHouse: (house) => {
@@ -501,6 +658,9 @@ export const useStore = create<State & Actions>()((set, get) => ({
       past: [...s.past, s.house].slice(-HISTORY_LIMIT),
       future: [],
       selection: null,
+      group: [],
+      editRoof: false,
+      tool: 'select',
       timeIndex: 0,
       activeLevelId: h.levels[h.levels.length - 1].id,
     }))
@@ -512,11 +672,22 @@ export const useStore = create<State & Actions>()((set, get) => ({
   loadSample: () => get().loadHouse(sampleHouse()),
 }))
 
+/** Is this wall on the outside of its floor? (One of its two sides is open air on that floor.) */
+function mainOutline(h: House, levelId: string): { walls: Set<string>; middle: Vec2 | null } {
+  const rooms = detectZones(h).rooms.filter((r) => r.levelId === levelId)
+  const extra = rooms.filter((r) => r.type === 'garage' || r.type === 'conservatory')
+  const main = rooms.filter((r) => !extra.includes(r))
+  const outside = new Set(main.flatMap((r) => r.exterior.map((c) => c.wallId)))
+  const shared = new Set(extra.flatMap((r) => r.wallIds))
+  const walls = new Set(main.flatMap((r) => r.wallIds).filter((id) => outside.has(id) || shared.has(id)))
+  return { walls, middle: [...main].sort((a, b) => b.area - a.area)[0]?.label ?? null }
+}
+
 /** The settings of a window or door that copy/paste carries over (not its wall or position). */
-export type CopiedOpening = Pick<Opening, 'kind' | 'width' | 'height' | 'sill' | 'uValue' | 'gValue' | 'overhang' | 'overhangGap' | 'shading'>
+export type CopiedOpening = Pick<Opening, 'kind' | 'width' | 'height' | 'sill' | 'uValue' | 'gValue' | 'overhang' | 'overhangGap' | 'shading' | 'autoScreen'>
 
 /** The settings of a radiator that copy/paste carries over (not where it hangs). */
-export type CopiedRadiator = Pick<Radiator, 'width' | 'height' | 'ratedOutput'>
+export type CopiedRadiator = Pick<Radiator, 'kind' | 'width' | 'height' | 'ratedOutput'>
 
 function keepLevel(h: House, active: string): { activeLevelId?: string } {
   return h.levels.some((l) => l.id === active) ? {} : { activeLevelId: h.levels[h.levels.length - 1].id }

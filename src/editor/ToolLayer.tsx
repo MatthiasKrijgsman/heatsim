@@ -2,10 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { useThree } from '@react-three/fiber'
 import { create } from 'zustand'
-import type { Opening, OpeningKind, Vec2, Wall } from '../model/types'
-import { makeHeatSource, makeOpening, makeRadiator, makeWall } from '../model/defaults'
+import type { DeviceKind, HeatSourceType, Obstacle, Opening, OpeningKind, Radiator, RadiatorKind, Stairwell, Vec2, Wall } from '../model/types'
+import { OPEN_DIVISION_U, RADIATOR_KINDS, makeDevice, makeHeatSource, makeObstacle, makeOpening, makeRadiator, makeStairwell, makeWall } from '../model/defaults'
+import { addAddon, type AddonKind } from '../model/addons'
+import { transformGroup } from '../model/edit'
 import {
   clampOpeningOffset,
+  groundElevation,
   dist,
   eq,
   nearestWall,
@@ -21,8 +24,9 @@ import { moveJoint, useStore } from '../store/useStore'
 import { ACCENT, WARM } from '../ui/colors'
 import { DRAG_THRESHOLD, endDrag, useDrag } from './drag'
 import { HeatSourceMesh, OpeningMesh, RadiatorMesh } from './Objects'
-import { RoofSectionMesh, usePvHover } from './Roof'
-import { faceCoords, pvLayout, roofGeometry } from '../model/roofGeometry'
+import { RoofSectionMesh, useRoofHover } from './Roof'
+import { DeviceMesh, ObstacleMesh, StairMesh } from './Devices'
+import { dormerGeometry, faceCoords, pvLayout, roofGeometry, roofWindowFits } from '../model/roofGeometry'
 import { makeRoofSection, normRect, roofShapes, sectionShape } from '../model/roof'
 import type { House } from '../model/types'
 import { useActiveLevelView, useLevelBelow } from './display'
@@ -32,7 +36,18 @@ export interface Measure {
   text: string
   position: [number, number, number]
 }
-export const useToolState = create<{ cursor: Vec2 | null; chain: number; rectStart: boolean; measure: Measure | null }>(() => ({
+export const useToolState = create<{
+  cursor: Vec2 | null
+  chain: number
+  rectStart: boolean
+  measure: Measure | null
+  /** length being typed while drawing, e.g. "4.2" or "4x3" */
+  typed: string
+  /** plan tracing: the two points clicked on the image */
+  calibration: { a: Vec2; b: Vec2 } | null
+}>(() => ({
+  typed: '',
+  calibration: null,
   cursor: null,
   chain: 0,
   rectStart: false,
@@ -40,6 +55,53 @@ export const useToolState = create<{ cursor: Vec2 | null; chain: number; rectSta
 }))
 
 const CLICK_TOLERANCE = 5
+
+/** Tools drawn as a rectangle from corner to corner. */
+const RECT_TOOLS = new Set(['room', 'roof', 'stairs', 'addon'])
+/** Tools drawn from point to point. */
+const LINE_TOOLS = new Set(['wall', 'divider', 'calibrate'])
+/** Tools that place one thing where you click. */
+const POINT_TOOLS = new Set(['heatSource', 'device', 'obstacle'])
+
+/** Typed sizes: "4.2" (also 4,2) for a length, "4x3" for a rectangle. */
+export function parseTyped(t: string): number[] {
+  return t.split('x').map((p) => Number(p.replace(',', '.'))).filter((v) => Number.isFinite(v) && v > 0)
+}
+
+/** Where the drawing would end with the typed size, keeping the direction of the pointer. */
+export function applyTyped(from: Vec2, cursor: Vec2, typed: string, rect: boolean): Vec2 {
+  const v = parseTyped(typed)
+  if (!v.length) return cursor
+  const dx = cursor.x - from.x
+  const dy = cursor.y - from.y
+  if (rect) {
+    const [w, h] = [v[0], v[1] ?? Math.abs(dy)]
+    return { x: from.x + (dx < 0 ? -w : w), y: from.y + (dy < 0 ? -h : h) }
+  }
+  const L = Math.hypot(dx, dy) || 1
+  return { x: from.x + ((dx || (dy ? 0 : 1)) / L) * v[0], y: from.y + (dy / L) * v[0] }
+}
+
+/** Which floor a stairwell drawn on this floor starts from: up to the next floor, or down from the top one. */
+export function stairLevel(levels: { id: string }[], levelId: string): string | null {
+  const i = levels.findIndex((l) => l.id === levelId)
+  return levels[i + 1] ? levelId : (levels[i - 1]?.id ?? null)
+}
+
+/** Air conditioners and car chargers hang on a wall when one is near. */
+function devicePoint(kind: DeviceKind, p: Vec2, walls: Wall[]): Vec2 {
+  if (kind !== 'airco' && kind !== 'charger') return p
+  const hit = nearestWall(p, walls.filter((w) => !w.open), 0.9)
+  if (!hit) return p
+  const at = radiatorPlacement(hit, 0.9).position
+  return at
+}
+
+const newRadiator = (levelId: string, variant: string | null): Radiator => {
+  const kind = (variant ?? 'panel') as RadiatorKind
+  const { width, height, ratedOutput } = RADIATOR_KINDS[kind]
+  return { ...makeRadiator(levelId, { x: 0, y: 0 }, 0), kind, width, height, ratedOutput }
+}
 
 /** Where an opening of `width` lands on the hovered wall, and whether it collides with another opening. */
 export function openingPlacement(hit: WallHit, width: number, openings: Opening[], ignoreId?: string) {
@@ -55,6 +117,9 @@ export function openingPlacement(hit: WallHit, width: number, openings: Opening[
 export function ToolLayer() {
   const { gl, camera, raycaster } = useThree()
   const tool = useStore((s) => s.tool)
+  const variant = useStore((s) => s.variant)
+  const levels = useStore((s) => s.house.levels)
+  const typed = useToolState((s) => s.typed)
   const allWalls = useStore((s) => s.house.walls)
   const openings = useStore((s) => s.house.openings)
   const building = useStore((s) => s.house.building)
@@ -62,7 +127,7 @@ export function ToolLayer() {
   const editRoof = useStore((s) => s.editRoof)
   const house = useStore((s) => s.house)
   // While editing roofs, the pointer works on the plane at the top of the floor's walls.
-  const planeY = editRoof ? view.elevation + view.level.height : view.elevation
+  const planeY = editRoof ? view.elevation + view.level.height : tool === 'obstacle' ? groundElevation(levels) : view.elevation
   const below = useLevelBelow()
   const levelId = view.level.id
   const walls = useMemo(() => allWalls.filter((w) => w.levelId === levelId), [allWalls, levelId])
@@ -85,28 +150,31 @@ export function ToolLayer() {
     setRectStart(null)
     setCursor(null)
     setGround(null)
-    usePvHover.setState({ hover: null })
-  }, [tool, levelId])
+    useRoofHover.setState({ hover: null })
+    useToolState.setState({ typed: '', calibration: null })
+  }, [tool, variant, levelId])
 
   useEffect(() => {
     const h = editRoof ? planeY + 0.6 : view.elevation + view.displayHeight + 0.3
     const c = cursor?.point
     const last = chain[chain.length - 1]
     let measure: Measure | null = null
-    if (c && tool === 'wall' && last && dist(last, c) > 0.01) {
-      measure = { text: `${dist(last, c).toFixed(2)} m`, position: [(last.x + c.x) / 2, h, (last.y + c.y) / 2] }
-    } else if (c && (tool === 'room' || tool === 'roof') && rectStart) {
+    if (c && LINE_TOOLS.has(tool) && last && (typed || dist(last, c) > 0.01)) {
+      const e = applyTyped(last, c, typed, false)
+      measure = { text: typed ? `${typed} m ↵` : `${dist(last, c).toFixed(2)} m`, position: [(last.x + e.x) / 2, h, (last.y + e.y) / 2] }
+    } else if (c && RECT_TOOLS.has(tool) && rectStart) {
+      const e = applyTyped(rectStart, c, typed, true)
       measure = {
-        text: `${Math.abs(c.x - rectStart.x).toFixed(2)} × ${Math.abs(c.y - rectStart.y).toFixed(2)} m`,
-        position: [(rectStart.x + c.x) / 2, h, (rectStart.y + c.y) / 2],
+        text: typed ? `${typed.replace('x', ' × ')} m ↵` : `${Math.abs(c.x - rectStart.x).toFixed(2)} × ${Math.abs(c.y - rectStart.y).toFixed(2)} m`,
+        position: [(rectStart.x + e.x) / 2, h, (rectStart.y + e.y) / 2],
       }
     }
     useToolState.setState({ cursor: c ?? ground ?? null, chain: chain.length, rectStart: !!rectStart, measure })
-  }, [cursor, ground, chain, rectStart, tool, view.elevation, view.displayHeight, editRoof, planeY])
+  }, [cursor, ground, chain, rectStart, typed, tool, view.elevation, view.displayHeight, editRoof, planeY])
 
   // Latest values for the DOM listeners below.
-  const live = useRef({ tool, walls, snapWalls, openings, building, chain, rectStart, levelId, elevation: planeY })
-  live.current = { tool, walls, snapWalls, openings, building, chain, rectStart, levelId, elevation: planeY }
+  const live = useRef({ tool, variant, cursor, walls, snapWalls, openings, building, chain, rectStart, levelId, elevation: planeY })
+  live.current = { tool, variant, cursor, walls, snapWalls, openings, building, chain, rectStart, levelId, elevation: planeY }
 
   useEffect(() => {
     const el = gl.domElement
@@ -129,12 +197,13 @@ export function ToolLayer() {
       return snapPoint(p, ws, st.gridSize, { free, from })
     }
 
-    /** PV arrays slide over their own roof face: intersect the pointer ray with that face's plane. */
+    /** Panels, roof windows and dormers slide over their own roof face: intersect the pointer ray with that face's plane. */
     const facePlane = new THREE.Plane()
-    const dragPv = (e: PointerEvent, drag: NonNullable<ReturnType<typeof useDrag.getState>['drag']>) => {
+    const dragOnRoof = (e: PointerEvent, drag: NonNullable<ReturnType<typeof useDrag.getState>['drag']>) => {
       const st = useStore.getState()
       const h0 = st.gestureStart ?? st.house
-      const a0 = h0.pvArrays.find((a) => a.id === drag.target.id)
+      const list = drag.target.kind === 'pv' ? 'pvArrays' : drag.target.kind === 'dormer' ? 'dormers' : 'roofWindows'
+      const a0 = (h0[list] as { id: string; roofId: string; face: number; u: number; v: number }[]).find((a) => a.id === drag.target.id)
       const sh = a0 && roofShapes(h0).find((r) => r.id === a0.roofId)
       const f = sh && roofGeometry(sh).faces[a0.face]
       if (!a0 || !f) return
@@ -146,21 +215,36 @@ export function ToolLayer() {
       const [u, v] = faceCoords(f, [hit.x, hit.y, hit.z])
       if (!drag.origin) {
         if (Math.hypot(e.clientX - drag.screen.x, e.clientY - drag.screen.y) < DRAG_THRESHOLD) return
-        // Remember where on the array it was grabbed (face coordinates).
+        // Remember where on the object it was grabbed (face coordinates).
         useDrag.setState({ drag: { ...drag, origin: { x: u - a0.u, y: v - a0.v } } })
         return
       }
-      const nu = u - drag.origin.x
-      const nv = v - drag.origin.y
-      // Store the clamped position so the array can't be parked off the face.
-      const l = pvLayout({ ...a0, u: nu, v: nv }, f)
-      st.updateGesture((h) => ({ ...h, pvArrays: h.pvArrays.map((a) => (a.id === a0.id ? { ...a, u: l.u, v: l.v } : a)) }))
+      let at = { u: u - drag.origin.x, v: v - drag.origin.y }
+      if (list === 'pvArrays') {
+        // Store the clamped position so the array can't be parked off the face.
+        const array = h0.pvArrays.find((a) => a.id === a0.id)!
+        const l = pvLayout({ ...array, ...at }, f)
+        at = { u: l.u, v: l.v }
+      } else {
+        // Roof windows and dormers stop at the edge of the slope.
+        const ok = (p: { u: number; v: number }) =>
+          list === 'dormers' ? !!dormerGeometry({ ...h0.dormers.find((d) => d.id === a0.id)!, ...p }, f)?.fits : roofWindowFits({ ...h0.roofWindows.find((w) => w.id === a0.id)!, ...p }, f)
+        if (!ok(at)) return
+      }
+      st.updateGesture((h) => ({ ...h, [list]: (h[list] as { id: string }[]).map((a) => (a.id === a0.id ? { ...a, ...at } : a)) }))
+    }
+
+    /** Where a click would put a free-standing object. */
+    const place = (p: Vec2): Vec2 => {
+      const st = useStore.getState()
+      const q = st.snap && !shift.current ? snapToGrid(p, st.gridSize) : p
+      return st.tool === 'device' ? devicePoint(st.variant as DeviceKind, q, live.current.walls) : q
     }
 
     const onMove = (e: PointerEvent) => {
       shift.current = e.shiftKey
       const pending = useDrag.getState().drag
-      if (pending?.target.kind === 'pv') return dragPv(e, pending)
+      if (pending && (pending.target.kind === 'pv' || pending.target.kind === 'roofWindow' || pending.target.kind === 'dormer')) return dragOnRoof(e, pending)
       const p = groundAt(e)
       if (!p) return
       const drag = useDrag.getState().drag
@@ -176,9 +260,10 @@ export function ToolLayer() {
       }
       const { tool, chain } = live.current
       setGround(p)
-      if (tool === 'wall') setCursor(snap(p, chain[chain.length - 1]))
-      else if (tool === 'room' || tool === 'roof') setCursor(snap(p))
-      else if (tool === 'heatSource') setCursor({ point: snapToGrid(p, useStore.getState().gridSize), kind: 'grid' })
+      if (tool === 'calibrate') setCursor({ point: p, kind: 'free' })
+      else if (LINE_TOOLS.has(tool)) setCursor(snap(p, chain[chain.length - 1]))
+      else if (RECT_TOOLS.has(tool)) setCursor(snap(p))
+      else if (POINT_TOOLS.has(tool)) setCursor({ point: place(p), kind: 'grid' })
       else setCursor(null)
     }
 
@@ -188,7 +273,8 @@ export function ToolLayer() {
       const st = useStore.getState()
       const h0 = st.gestureStart ?? st.house
       const t = drag.target
-      const { walls, levelId } = live.current
+      const { levelId } = live.current
+      const walls = live.current.walls.filter((w) => !w.open)
       // Everything moves by the pointer's offset since the drag began, not to the raw floor point.
       const d = { x: p.x - drag.origin.x, y: p.y - drag.origin.y }
       const free = !st.snap || shift.current
@@ -257,6 +343,18 @@ export function ToolLayer() {
           ...h,
           roofs: h.roofs.map((r) => (r.id === t.id ? { ...r, x0: fixed.x, y0: fixed.y, x1: target.x, y1: target.y } : r)),
         }))
+      } else if (t.kind === 'group') {
+        const dd = free ? d : snapToGrid(d, st.gridSize)
+        st.updateGesture(() => transformGroup(h0, st.group, { kind: 'move', dx: dd.x, dy: dd.y }))
+      } else if (t.kind === 'device') {
+        const d0 = h0.devices.find((x) => x.id === t.id)
+        if (!d0) return
+        const raw = { x: d0.position.x + d.x, y: d0.position.y + d.y }
+        const q = devicePoint(d0.kind, free ? raw : snapToGrid(raw, st.gridSize), walls)
+        st.updateGesture((h) => ({ ...h, devices: h.devices.map((x) => (x.id === t.id ? { ...x, position: q } : x)) }))
+      } else if (t.kind === 'stairwell' || t.kind === 'obstacle') {
+        const dd = free ? d : snapToGrid(d, st.gridSize)
+        st.updateGesture(() => transformGroup(h0, [{ kind: t.kind, id: t.id }], { kind: 'move', dx: dd.x, dy: dd.y }))
       } else if (t.kind === 'heatSource') {
         const s0 = h0.heatSources.find((s) => s.id === t.id)
         if (!s0) return
@@ -286,68 +384,132 @@ export function ToolLayer() {
       }
       if (d.button !== 0) return
       const p = groundAt(e)
-      if (p) click(p)
+      // The browser's click still follows this event. Placing something switches back to the select
+      // tool, so wait for that click to pass or it would select the room underneath instead.
+      if (p) setTimeout(() => click(p), 0)
     }
 
     const click = (raw: Vec2) => {
-      const { tool, chain, rectStart, building, walls, openings, levelId } = live.current
+      const { tool, chain, rectStart } = live.current
+      const last = chain[chain.length - 1]
+      if (LINE_TOOLS.has(tool)) commitPoint(tool === 'calibrate' ? raw : snap(raw, last).point)
+      else if (RECT_TOOLS.has(tool)) commitRect(rectStart, snap(raw).point)
+      else commitClick(raw)
+    }
+
+    /** Next point of a wall, divider or calibration line. */
+    const commitPoint = (p: Vec2) => {
+      const { tool, chain, building, levelId } = live.current
       const st = useStore.getState()
-      if (tool === 'wall') {
-        const p = snap(raw, chain[chain.length - 1]).point
-        if (!chain.length) return setChain([p])
-        const last = chain[chain.length - 1]
-        if (dist(last, p) < 0.05) return
-        st.addWalls([makeWall(levelId, last, p, building)])
-        if (chain.length > 1 && eq(p, chain[0], 1e-6)) return setChain([])
-        setChain([...chain, p])
-      } else if (tool === 'room') {
-        const p = snap(raw).point
-        if (!rectStart) return setRectStart(p)
-        const w = Math.abs(p.x - rectStart.x)
-        const h = Math.abs(p.y - rectStart.y)
-        if (w < 0.5 || h < 0.5) return
-        const c = [rectStart, { x: p.x, y: rectStart.y }, p, { x: rectStart.x, y: p.y }]
+      if (!chain.length) return setChain([p])
+      const last = chain[chain.length - 1]
+      if (dist(last, p) < 0.05) return
+      if (tool === 'calibrate') {
+        useToolState.setState({ calibration: { a: last, b: p } })
+        return setChain([])
+      }
+      if (tool === 'divider') {
+        st.addWalls([makeWall(levelId, last, p, building, { open: true, thickness: 0.05, uValue: OPEN_DIVISION_U })])
+        return setChain([])
+      }
+      st.addWalls([makeWall(levelId, last, p, building)])
+      if (chain.length > 1 && eq(p, chain[0], 1e-6)) return setChain([])
+      setChain([...chain, p])
+    }
+
+    /** First or second corner of a rectangle. */
+    const commitRect = (start: Vec2 | null, p: Vec2) => {
+      const { tool, variant, building, levelId } = live.current
+      const st = useStore.getState()
+      if (!start) return setRectStart(p)
+      if (Math.abs(p.x - start.x) < 0.5 || Math.abs(p.y - start.y) < 0.5) return
+      if (tool === 'room') {
+        const c = [start, { x: p.x, y: start.y }, p, { x: start.x, y: p.y }]
         st.addWalls(c.map((a, i) => makeWall(levelId, a, c[(i + 1) % 4], building)))
-        setRectStart(null)
       } else if (tool === 'roof') {
-        const p = snap(raw).point
-        if (!rectStart) return setRectStart(p)
-        if (Math.abs(p.x - rectStart.x) < 0.5 || Math.abs(p.y - rectStart.y) < 0.5) return
-        st.addRoof(makeRoofSection(levelId, rectStart, p, building.roof))
-        setRectStart(null)
-      } else if (tool === 'window' || tool === 'door') {
-        const hitW = nearestWall(raw, walls, 1.0)
+        st.addRoof(makeRoofSection(levelId, start, p, building.roof))
+      } else if (tool === 'addon') {
+        st.commit((h) => addAddon(h, levelId, start, p, variant as AddonKind))
+        st.setTool('select')
+      } else if (tool === 'stairs') {
+        const from = stairLevel(st.house.levels, levelId)
+        if (from) st.addStairwell(makeStairwell(from, variant as Stairwell['kind'], start, p))
+      }
+      setRectStart(null)
+    }
+
+    const commitClick = (raw: Vec2) => {
+      const { tool, variant, walls, openings, levelId } = live.current
+      const st = useStore.getState()
+      const solid = walls.filter((w) => !w.open)
+      if (tool === 'window' || tool === 'door') {
+        const hitW = nearestWall(raw, solid, 1.0)
         if (!hitW) return
-        const proto = makeOpening(tool, hitW.wall.id, 0)
-        const place = openingPlacement(hitW, proto.width, openings)
-        if (!place.valid) return
-        st.addOpening({ ...proto, offset: place.offset })
+        const proto = newOpening(tool, hitW.wall.id, variant)
+        const at = openingPlacement(hitW, proto.width, openings)
+        if (!at.valid) return
+        st.addOpening({ ...proto, offset: at.offset })
       } else if (tool === 'radiator') {
-        const hitW = nearestWall(raw, walls, 1.0)
+        const hitW = nearestWall(raw, solid, 1.0)
         if (!hitW) return
-        const r = makeRadiator(levelId, { x: 0, y: 0 }, 0)
+        const r = newRadiator(levelId, variant)
         st.addRadiator({ ...r, ...radiatorPlacement(hitW, r.width) })
       } else if (tool === 'heatSource') {
-        st.placeHeatSource(levelId, st.snap ? snapToGrid(raw, st.gridSize) : raw)
+        st.placeHeatSource(levelId, place(raw), (variant ?? undefined) as HeatSourceType | undefined)
         st.setTool('select')
+      } else if (tool === 'device') {
+        st.addDevice(makeDevice(variant as DeviceKind, levelId, place(raw)))
+      } else if (tool === 'obstacle') {
+        st.addObstacle(makeObstacle(variant as Obstacle['kind'], place(raw)))
       }
     }
 
     const finish = () => {
+      useToolState.setState({ typed: '' })
       setChain([])
       setRectStart(null)
+    }
+
+    /** Typing a size while drawing: digits build it up, Enter uses it. True when the key was used. */
+    const typeSize = (e: KeyboardEvent): boolean => {
+      const { tool, chain, rectStart, cursor } = live.current
+      const from = rectStart ?? chain[chain.length - 1]
+      if (!from || e.metaKey || e.ctrlKey || e.altKey || tool === 'calibrate') return false
+      const { typed } = useToolState.getState()
+      const set = (typed: string) => {
+        useToolState.setState({ typed })
+        return true
+      }
+      if (/^[0-9.,]$/.test(e.key)) return set((typed + e.key).slice(0, 12))
+      if (rectStart && typed && /^[x*]$/i.test(e.key) && !typed.includes('x')) return set(`${typed}x`)
+      if (!typed) return false
+      if (e.key === 'Backspace') return set(typed.slice(0, -1))
+      if (e.key === 'Escape') return set('')
+      if (e.key !== 'Enter') return false
+      const to = applyTyped(from, cursor?.point ?? { x: from.x + 1, y: from.y + (rectStart ? 1 : 0) }, typed, !!rectStart)
+      useToolState.setState({ typed: '' })
+      if (!parseTyped(typed).length) return true
+      if (rectStart) commitRect(rectStart, to)
+      else commitPoint(to)
+      return true
     }
 
     const onKey = (e: KeyboardEvent) => {
       shift.current = e.shiftKey
       if ((e.target as HTMLElement)?.closest?.('input, textarea, select')) return
+      if (typeSize(e)) {
+        // Digits belong to the drawing, not to the app's shortcuts.
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        return
+      }
       if (e.key === 'Escape' || e.key === 'Enter') {
         const { chain, rectStart } = live.current
         if (chain.length || rectStart) finish()
         else if (e.key === 'Escape') {
           const st = useStore.getState()
           if (st.tool !== 'select') st.setTool('select')
-          else if (st.selection) st.select(null)
+          else if (st.selection || st.group.length) st.select(null)
           else if (st.editRoof) st.setEditRoof(false)
         }
       }
@@ -364,7 +526,7 @@ export function ToolLayer() {
     el.addEventListener('contextmenu', onContext)
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
-    window.addEventListener('keydown', onKey)
+    window.addEventListener('keydown', onKey, true)
     window.addEventListener('keyup', onKeyUp)
     return () => {
       el.removeEventListener('pointerdown', onDown)
@@ -372,7 +534,7 @@ export function ToolLayer() {
       el.removeEventListener('contextmenu', onContext)
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
-      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('keydown', onKey, true)
       window.removeEventListener('keyup', onKeyUp)
     }
   }, [gl, camera, raycaster])
@@ -380,23 +542,39 @@ export function ToolLayer() {
   const h = view.displayHeight
   const t = building.newWallThickness
   const last = chain[chain.length - 1]
+  const solid = useMemo(() => walls.filter((w) => !w.open), [walls])
+  const end = cursor && (last ? applyTyped(last, cursor.point, typed, false) : rectStart ? applyTyped(rectStart, cursor.point, typed, true) : cursor.point)
+  const calibration = useToolState((s) => s.calibration)
+  const line = calibration ?? (tool === 'calibrate' && last && end ? { a: last, b: end } : null)
+  const thin = tool === 'divider'
 
   return (
     <group position={[0, planeY, 0]}>
-      {(tool === 'wall' || tool === 'room' || tool === 'roof') && cursor && <CursorMarker p={cursor.point} kind={cursor.kind} />}
-      {tool === 'roof' && rectStart && cursor && <RoofGhost house={house} levelId={levelId} a={rectStart} b={cursor.point} planeY={planeY} />}
-      {tool === 'wall' && last && cursor && <WallGhost a={last} b={cursor.point} height={h} thickness={t} />}
+      {(LINE_TOOLS.has(tool) || RECT_TOOLS.has(tool)) && cursor && end && <CursorMarker p={end} kind={cursor.kind} />}
+      {tool === 'roof' && rectStart && end && <RoofGhost house={house} levelId={levelId} a={rectStart} b={end} planeY={planeY} />}
+      {(tool === 'wall' || thin) && last && end && <WallGhost a={last} b={end} height={thin ? 0.05 : h} thickness={thin ? 0.08 : t} />}
       {tool === 'wall' && chain.length > 1 && <CursorMarker p={chain[0]} kind="start" />}
-      {tool === 'room' && rectStart && cursor && <RectGhost a={rectStart} b={cursor.point} height={h} thickness={t} />}
-      {(tool === 'window' || tool === 'door') && ground && (
-        <OpeningGhost kind={tool} p={ground} walls={walls} openings={openings} view={view} />
+      {tool === 'calibrate' && line && <WallGhost a={line.a} b={line.b} height={0.05} thickness={0.04} />}
+      {(tool === 'room' || tool === 'addon') && rectStart && end && <RectGhost a={rectStart} b={end} height={h} thickness={tool === 'room' ? t : 0.12} />}
+      {tool === 'stairs' && rectStart && end && (
+        <StairMesh s={{ ...makeStairwell(levelId, (variant ?? 'stairs') as Stairwell['kind'], rectStart, end), id: 'ghost' }} height={view.level.height} displayHeight={h} upper={false} ghost />
       )}
-      {tool === 'radiator' && ground && <RadiatorGhost p={ground} walls={walls} />}
+      {(tool === 'window' || tool === 'door') && ground && <OpeningGhost kind={tool} variant={variant} p={ground} walls={solid} openings={openings} view={view} />}
+      {tool === 'radiator' && ground && <RadiatorGhost variant={variant} p={ground} walls={solid} />}
       {tool === 'heatSource' && cursor && (
-        <HeatSourceMesh src={{ ...makeHeatSource(levelId, cursor.point), id: 'ghost' }} ghost />
+        <HeatSourceMesh src={{ ...makeHeatSource(levelId, cursor.point, (variant ?? 'heatpump') as HeatSourceType), id: 'ghost' }} ghost />
       )}
+      {tool === 'device' && cursor && variant && (
+        <DeviceMesh d={{ ...makeDevice(variant as DeviceKind, levelId, cursor.point), id: 'ghost' }} walls={solid} displayHeight={h} ghost />
+      )}
+      {tool === 'obstacle' && cursor && variant && <ObstacleMesh o={{ ...makeObstacle(variant as Obstacle['kind'], cursor.point), id: 'ghost' }} ghost />}
     </group>
   )
+}
+
+/** Doors come plain or as a wide glass door. */
+function newOpening(kind: OpeningKind, wallId: string, variant: string | null): Opening {
+  return makeOpening(kind, wallId, 0, kind === 'door' && variant === 'glass' ? { width: 1.8, uValue: 1.5, gValue: 0.5 } : {})
 }
 
 function CursorMarker({ p, kind }: { p: Vec2; kind: SnapResult['kind'] | 'start' | 'invalid' }) {
@@ -432,21 +610,23 @@ function RectGhost({ a, b, height, thickness }: { a: Vec2; b: Vec2; height: numb
   )
 }
 
-function RadiatorGhost({ p, walls }: { p: Vec2; walls: Wall[] }) {
+function RadiatorGhost({ p, walls, variant }: { p: Vec2; walls: Wall[]; variant: string | null }) {
   const hit = nearestWall(p, walls, 1.0)
   if (!hit) return <CursorMarker p={p} kind="free" />
-  const r = makeRadiator('', { x: 0, y: 0 }, 0)
+  const r = newRadiator('', variant)
   return <RadiatorMesh r={{ ...r, id: 'ghost', ...radiatorPlacement(hit, r.width) }} ghost />
 }
 
 function OpeningGhost({
   kind,
+  variant,
   p,
   walls,
   openings,
   view,
 }: {
   kind: OpeningKind
+  variant: string | null
   p: Vec2
   walls: Wall[]
   openings: Opening[]
@@ -455,7 +635,7 @@ function OpeningGhost({
   const plan = useStore((s) => s.view === 'plan')
   const hit = nearestWall(p, walls, 1.0)
   if (!hit) return <CursorMarker p={p} kind="free" />
-  const proto = makeOpening(kind, hit.wall.id, 0)
+  const proto = newOpening(kind, hit.wall.id, variant)
   const place = openingPlacement(hit, proto.width, openings)
   return (
     <OpeningMesh

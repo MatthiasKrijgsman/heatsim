@@ -10,7 +10,7 @@ import { SERIES, SERIES_OTHER } from './colors'
 import { fmtHours, fmtTime, fmtW } from './format'
 import { fmtM3, gasM3 } from '../model/gas'
 
-type ChartMode = 'compare' | 'rooms' | 'power'
+type ChartMode = 'compare' | 'rooms' | 'power' | 'price'
 const OUTSIDE_COLOR = '#8a919c'
 const PLAY_SECONDS = 14
 
@@ -152,14 +152,20 @@ function ScenarioKpis() {
   const sim = useSimulation()
   const house = useStore((s) => s.house)
   const s = house.simulation
-  const src = house.heatSources[0]
-  const gas = src?.type === 'gasboiler'
   const { on, off } = sim
   const hours = s.durationHours
   const air = sim.lossTotals.infiltration + sim.lossTotals.ventilation
   const kwh = (v: number) => `${v.toFixed(1)} kWh`
   const temp = (v: number) => `${v.toFixed(1)} °C`
-  const fans = on && on.fanEnergy > 0 ? `\nIncludes ${kwh(on.fanEnergy)} for ventilation fans` : ''
+  const u = on?.use
+  const gasUse = u ? u.heatGas + u.dhwGas : 0
+  const network = u ? u.heatDistrict + u.dhwDistrict : 0
+  const parts = u
+    ? ([['Heating', u.heatElec], ['Hot water', u.dhwElec], ['Cooling', u.coolElec], ['Fans', u.fans], ['Car', u.ev]] as const)
+        .filter(([, v]) => v > 0.05)
+        .map(([l, v]) => `${l} ${kwh(v)}`)
+        .join('\n')
+    : ''
   return (
     <KpiPanel>
       <KpiGroup icon={<House size={12} />} title={`Heat loss at ${s.outsideMean} °C outside`}>
@@ -177,18 +183,12 @@ function ScenarioKpis() {
           }
         />
       </KpiGroup>
-      <KpiGroup icon={<Flame size={12} />} title={`Heating · ${hours} h`}>
-        <Kpi
-          label={gas ? 'Gas' : 'Electricity'}
-          value={!on || !src ? '—' : gas ? fmtM3(gasM3(on.energyInput, s)) : kwh(on.energyInput)}
-          tip={on && src ? `${gas ? `${kwh(on.energyInput)} of gas · ` : ''}${kwh(on.energyDelivered)} of heat delivered` : 'No heat source'}
-        />
-        <Kpi
-          label={gas ? 'Efficiency' : 'Average COP'}
-          value={on?.efficiency ? (gas ? `${(on.efficiency * 100).toFixed(0)} %` : on.efficiency.toFixed(2)) : '—'}
-          tip={src ? `${(src.capacity / 1000).toFixed(1)} kW ${gas ? 'boiler' : 'heat pump'}` : 'No heat source'}
-        />
-        <Kpi label="Cost" value={on ? `€${on.cost.toFixed(2)}` : '—'} tip={on ? `At the prices in the Climate tab${fans}` : undefined} />
+      <KpiGroup icon={<Flame size={12} />} title={`Energy · ${hours} h`}>
+        {!!u && gasUse > 0.05 && <Kpi label="Gas" value={fmtM3(gasM3(gasUse, s))} tip={u.dhwGas > 0.05 ? `Heating ${fmtM3(gasM3(u.heatGas, s))}\nHot water ${fmtM3(gasM3(u.dhwGas, s))}` : `${kwh(u.heatGas)} of gas`} />}
+        {network > 0.05 && <Kpi label="Network heat" value={kwh(network)} tip="Heating and hot water" />}
+        <Kpi label="Electricity" value={on && u ? kwh(on.input.length ? u.heatElec + u.dhwElec + u.coolElec + u.fans + u.ev : 0) : '—'} tip={parts || 'Nothing in this run uses electricity except the household'} />
+        {!!u && u.hpElec > 0.05 && <Kpi label="COP" value={(u.hpHeat / u.hpElec).toFixed(2)} tip="Heat from the heat pump per unit of electricity" />}
+        <Kpi label="Cost" value={on ? `€${on.cost.toFixed(2)}` : '—'} tip="Heating, hot water, cooling and fans at the prices in the Energy tab, before solar power" />
       </KpiGroup>
       <KpiGroup icon={<Sun size={12} />} title={`Solar · ${hours} h`}>
         <Kpi label="Window gains" value={on ? kwh(on.solarEnergy) : '—'} tip={on ? `${fmtW((on.solarEnergy * 1000) / Math.max(1, hours))} average solar gain through windows` : undefined} />
@@ -238,7 +238,7 @@ function ScenarioKpis() {
   )
 }
 
-function Charts({ mode, setMode }: { mode: ChartMode; setMode: (m: ChartMode) => void }) {
+function Charts({ mode: wanted, setMode }: { mode: ChartMode; setMode: (m: ChartMode) => void }) {
   const sim = useSimulation()
   const scenario = useStore((s) => s.scenario)
   const setTimeIndex = useStore((s) => s.setTimeIndex)
@@ -247,8 +247,8 @@ function Charts({ mode, setMode }: { mode: ChartMode; setMode: (m: ChartMode) =>
   const scheduled = useStore((s) => s.house.simulation.schedule.enabled)
   const batteryOn = useStore((s) => s.house.battery.enabled)
   const simSettings = useStore((s) => s.house.simulation)
-  const src = useStore((s) => s.house.heatSources[0])
   const t = useTimeIndex()
+  const mode = wanted === 'price' && !sim.prices.varies ? 'power' : wanted
   const on = sim.on!
   const off = sim.off!
   const res = scenario === 'on' ? on : off
@@ -274,14 +274,18 @@ function Charts({ mode, setMode }: { mode: ChartMode; setMode: (m: ChartMode) =>
       }))
       return [...rooms, outside, ...sp]
     }
+    if (mode === 'price') return [{ id: 'price', label: 'Electricity price', color: SERIES[0], values: on.price }]
     return [
       { id: 'heat', label: 'Heat delivered', color: SERIES[1], values: on.heat },
-      { id: 'input', label: src?.type === 'gasboiler' ? 'Gas input' : 'Electric input', color: SERIES[0], values: on.input },
-      { id: 'solar', label: 'Solar gains', color: SERIES[2], values: on.solar },
+      { id: 'input', label: 'Electricity', color: SERIES[0], values: on.input },
+      { id: 'solar', label: 'Sun through windows', color: SERIES[2], values: on.solar },
       ...(sim.pvKwp > 0 ? [{ id: 'pv', label: 'PV output', color: SERIES[3], values: on.pv }] : []),
-      ...(sim.pvKwp > 0 && batteryOn ? [{ id: 'battery', label: 'Battery (+ out, − in)', color: SERIES[4], values: on.battery }] : []),
+      ...(on.gas.some((v) => v > 1) ? [{ id: 'gas', label: 'Gas', color: SERIES[5], values: on.gas }] : []),
+      ...(on.cooling.some((v) => v > 1) ? [{ id: 'cooling', label: 'Cooling', color: SERIES[6], values: on.cooling }] : []),
+      ...(on.ev.some((v) => v > 1) ? [{ id: 'ev', label: 'Car', color: SERIES[7], values: on.ev }] : []),
+      ...(batteryOn ? [{ id: 'battery', label: 'Battery (+ out, − in)', color: SERIES[4], values: on.battery }] : []),
     ]
-  }, [mode, on, off, res, sim.zones.rooms, sim.pvKwp, src?.type, scheduled, batteryOn])
+  }, [mode, on, off, res, sim.zones.rooms, sim.pvKwp, scheduled, batteryOn])
 
   const scrub = (i: number) => {
     setPlaying(false)
@@ -300,6 +304,7 @@ function Charts({ mode, setMode }: { mode: ChartMode; setMode: (m: ChartMode) =>
             { value: 'compare', label: 'On vs off' },
             { value: 'rooms', label: `Rooms · ${scenario === 'on' ? 'on' : 'off'}` },
             { value: 'power', label: 'Power' },
+            ...(sim.prices.varies ? [{ value: 'price' as const, label: 'Price' }] : []),
           ]}
         />
         <Legend series={series} />
@@ -310,15 +315,11 @@ function Charts({ mode, setMode }: { mode: ChartMode; setMode: (m: ChartMode) =>
         series={series}
         playhead={t}
         onScrub={scrub}
-        format={mode === 'power' ? fmtW : tempFmt}
-        formatSeries={
-          mode === 'power' && src?.type === 'gasboiler'
-            ? (v, id) => (id === 'input' ? `${fmtW(v)} · ${fmtM3(gasM3(v / 1000, simSettings))}/h` : undefined)
-            : undefined
-        }
-        axisFormat={mode === 'power' ? (v) => (v >= 1000 ? `${(v / 1000).toFixed(v % 1000 ? 1 : 0)}k` : `${v}`) : (v) => `${v}°`}
-        refLines={mode === 'power' || scheduled ? [] : [{ value: setpoint, label: `Setpoint ${setpoint}°` }]}
-        yMinSpan={mode === 'power' ? 1000 : 6}
+        format={mode === 'power' ? fmtW : mode === 'price' ? (v) => `€${v.toFixed(3)} per kWh` : tempFmt}
+        formatSeries={mode === 'power' ? (v, id) => (id === 'gas' ? `${fmtW(v)} · ${fmtM3(gasM3(v / 1000, simSettings))}/h` : undefined) : undefined}
+        axisFormat={mode === 'power' ? (v) => (v >= 1000 ? `${(v / 1000).toFixed(v % 1000 ? 1 : 0)}k` : `${v}`) : mode === 'price' ? (v) => `€${v.toFixed(2)}` : (v) => `${v}°`}
+        refLines={mode === 'power' || mode === 'price' || scheduled ? [] : [{ value: setpoint, label: `Setpoint ${setpoint}°` }]}
+        yMinSpan={mode === 'power' ? 1000 : mode === 'price' ? 0.05 : 6}
         zeroBased={mode === 'power'}
       />
     </>

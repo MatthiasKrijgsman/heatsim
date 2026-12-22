@@ -5,7 +5,13 @@ import { TOOLS, Toolbar, TopBar } from './ui/Chrome'
 import { RightPanel } from './ui/RightPanel'
 import { ResultsDock, useClampTime } from './ui/ResultsDock'
 import { Hud } from './ui/Hud'
+import { AddMenu, useAddMenu } from './ui/AddMenu'
+import { ADD_ITEMS, runAddItem } from './ui/addItems'
+import { StartDialog } from './ui/StartDialog'
+import { DecideDialog } from './ui/DecideDialog'
+import { ReportDialog } from './ui/ReportDialog'
 import { useStore } from './store/useStore'
+import { floorSelection } from './model/edit'
 
 function useShortcuts() {
   useEffect(() => {
@@ -35,7 +41,18 @@ function useShortcuts() {
         s.redo()
         return
       }
-      if (mod) return
+      if (mod && e.key.toLowerCase() === 'd') {
+        e.preventDefault()
+        s.duplicateSelection()
+        return
+      }
+      if (mod && e.key.toLowerCase() === 'a') {
+        e.preventDefault()
+        s.setTool('select')
+        s.selectGroup(floorSelection(s.house, s.activeLevelId))
+        return
+      }
+      if (mod || e.altKey) return
       if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault()
         s.deleteSelection()
@@ -58,6 +75,13 @@ function useShortcuts() {
         s.setView(s.view === '3d' ? 'plan' : '3d')
         return
       }
+      if (e.key.toLowerCase() === 'e') {
+        e.preventDefault()
+        useAddMenu.setState((m) => ({ open: !m.open }))
+        return
+      }
+      const item = ADD_ITEMS.find((i) => i.key?.toLowerCase() === e.key.toLowerCase())
+      if (item) return runAddItem(item)
       const tool = TOOLS.find((t) => t.key.toLowerCase() === e.key.toLowerCase())
       if (tool) s.setTool(tool.id)
     }
@@ -69,11 +93,13 @@ function useShortcuts() {
 export default function App() {
   useShortcuts()
   useClampTime()
+  const dialog = useStore((s) => s.dialog)
   return (
     <div className="app">
       <TopBar />
       <div className="workspace">
         <Toolbar />
+        <AddMenu />
         <main className="stage">
           <div className="viewport">
             <Scene />
@@ -84,6 +110,9 @@ export default function App() {
         </main>
         <RightPanel />
       </div>
+      {dialog === 'start' && <StartDialog />}
+      {dialog === 'decide' && <DecideDialog />}
+      {dialog === 'report' && <ReportDialog />}
     </div>
   )
 }

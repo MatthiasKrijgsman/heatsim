@@ -1,6 +1,6 @@
 # HeatSim: notes for coding agents
 
-HeatSim is a browser-only app: draw a house in 3D, add radiators, underfloor heating, a heat source, PV and a battery, and simulate heat loss and heating over 48 h or a full year. There is no backend. State lives in the browser (localStorage), and the only network calls are optional weather lookups (Open-Meteo).
+HeatSim is a browser-only app: draw a house in 3D, add heating, cooling, hot water, PV, a battery and a car charger, and simulate heat loss and heating over 48 h or a full year. There is no backend. State lives in the browser (localStorage), and the only network calls are optional: weather (Open-Meteo) and Dutch market prices (EnergyZero).
 
 `README.md` is the user-facing feature guide. Read it before you change behaviour, and update it whenever you add or change a feature.
 
@@ -10,11 +10,12 @@ HeatSim is a browser-only app: draw a house in 3D, add radiators, underfloor hea
 npm install
 npm run dev          # Vite dev server
 npm run typecheck    # tsc -b: the main correctness gate
+npm test             # vitest: physics, prices, editing, starter houses
 npm run build        # typecheck + production build; run before every commit
 ```
 
 - `.claude/launch.json` defines a `heatsim` preview on port 5178 (`npm run dev -- --port 5178 --strictPort`).
-- There is no test suite. Verify changes by typechecking and by driving the app in a browser with the sample house: check the numbers in the results dock and the inspector, and read the console for errors.
+- Tests live in `tests/`. `npx vitest run tests/edit.test.ts -t <name>` runs one. Also verify changes by typechecking and by driving the app in a browser with the sample house: check the numbers in the results dock and the inspector, and read the console for errors.
 
 ## Stack
 
@@ -24,11 +25,11 @@ Vite 8, React 19, TypeScript 7 (strict, `tsc -b`), three.js 0.187 with @react-th
 
 ```
 src/
-  model/    pure data: types, defaults/factories, 2D geometry, roof shapes and faces, gas units
-  sim/      pure physics: zone detection, thermal network, solar, climate, weather, annual run (+ worker)
-  store/    zustand store (house + UI state, undo/redo, persistence), simulation memo, annual runner
+  model/    pure data: types, defaults/factories, 2D geometry, roof shapes and faces, gas units, group edits (edit), extensions (addons), starter houses
+  sim/      pure physics: zone detection, thermal network, solar, shade, climate, weather, prices, sizing + fixes, upgrades, annual run (+ worker)
+  store/    zustand store (house + UI state, undo/redo, persistence), simulation memo, annual runner, saved variants
   editor/   react-three-fiber scene: walls/openings/radiators, roof + PV, floors, UFH pipes, tools, dragging
-  ui/       DOM panels: toolbar, HUD, right-hand inspector tabs, results dock, charts, controls
+  ui/       DOM panels: toolbar, Add menu, HUD, right-hand tabs and inspectors, results dock, dialogs, charts, controls
 ```
 
 Layering: `model` ← `sim` ← `store` ← `editor`/`ui`. Keep `model/` and `sim/` free of React and three.js, so they stay usable in the Web Worker.
@@ -44,6 +45,8 @@ Layering: `model` ← `sim` ← `store` ← `editor`/`ui`. Keep `model/` and `si
 4. **Electricity ledger** (`createPvLedger`). PV covers household use first, then the heat pump and fans. Surplus charges the battery, and the rest is exported. The annual run keeps a parallel ledger without the battery so it can report the battery's gain.
 5. **Annual** (`sim/annual.ts`). It runs in `annual.worker.ts` through `store/useAnnual.ts`, debounced. A week of spin-up precedes the year, and results are sampled hourly. The climate comes from monthly normals plus seeded AR(1) weather, or from loaded real weather normalised to 8760 h.
 
+**Bill and cost**: `EnergyUse` splits energy by purpose and carrier. `cost` is heating, hot water, cooling and fans at full price; `bill` is everything the meters charge minus PV sold.
+
 `store/useSimulation.ts` memoises `simulate(house, detectZones(house))` on the `house` object identity. Every new house object triggers a re-run, so don't create new house objects needlessly.
 
 ## Conventions and gotchas
@@ -57,7 +60,7 @@ Layering: `model` ← `sim` ← `store` ← `editor`/`ui`. Keep `model/` and `si
 
 ### Changing the data model
 
-`House` is versioned (currently `version: 5`) and saved to localStorage under `heatsim.house.v1`. When you add or rename fields:
+`House` is versioned (currently `version: 6`) and saved to localStorage under `heatsim.house.v1`. When you add or rename fields:
 
 1. Add them to `model/types.ts`.
 2. Give them defaults in `model/defaults.ts`, both in the constants and in `sampleHouse()` / `emptyHouse()` where relevant.
@@ -85,7 +88,10 @@ Layering: `model` ← `sim` ← `store` ← `editor`/`ui`. Keep `model/` and `si
 
 - Keep the UI compact, crisp and modern: small type, tight spacing, and the shared controls in `ui/controls.tsx` rather than ad-hoc inputs.
 - Charts use the fixed series palette (`#257de0 #f47230 #00b894 #f2a600 #ee7fac #008a17 #6a4ce2 #ec4647`) in that order. Room temperatures use a diverging blue/grey/red scale.
-- Inspectors for each selectable kind live in `ui/RightPanel.tsx`, along with the Building and Climate tabs. New settings usually belong in one of those.
+- Presets come first; put settings most people never touch in `<Advanced>`. Show only what applies to this house.
+- A new `Warning` in `simulate.ts` should carry a `fix` when one click can solve it (`applyFix` in `sim/sizing.ts`).
+- Text says what to do in plain words, not in jargon. Tooltips explain the technical term.
+- `RightPanel.tsx` routes to the inspectors and holds the Building and Climate tabs. Prices, household use and the battery are in `EnergyTab.tsx`.
 
 ### Adding a new placeable object
 
@@ -96,8 +102,8 @@ Touch these places:
 3. `store/useStore.ts`: add/update actions, `deleteSelection`, and `normalize`.
 4. `editor/ToolLayer.tsx`: the placement ghost and dragging. Also add a `DragTarget` kind in `editor/drag.ts`.
 5. A mesh in `editor/`.
-6. An inspector in `ui/RightPanel.tsx`.
-7. A tool and shortcut in `ui/Chrome.tsx` (`TOOLS`).
+6. An inspector (`ui/DeviceInspectors.tsx` or `ui/HouseInspectors.tsx`), routed in `ui/RightPanel.tsx`.
+7. An entry in `ui/addItems.tsx` (the Add menu). `TOOLS` in `ui/Chrome.tsx` is only for the five tools used all the time.
 8. If it affects physics, `buildNetwork`/`integrate`.
 9. `README.md`.
 

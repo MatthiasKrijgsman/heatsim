@@ -141,7 +141,12 @@ export function formatLength(m: number) {
   return `${m.toFixed(2)} m`
 }
 
-/** Height of a level's floor above the ground floor. */
+/** Height of the ground surface above the lowest floor (basements lie below it). */
+export function groundElevation(levels: Level[]): number {
+  return levels.reduce((a, l) => a + (l.basement ? l.height : 0), 0)
+}
+
+/** Height of a level's floor above the lowest floor. */
 export function levelElevation(levels: Level[], levelId: string): number {
   let z = 0
   for (const l of levels) {

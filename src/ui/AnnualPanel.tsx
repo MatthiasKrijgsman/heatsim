@@ -1,21 +1,22 @@
 import { useMemo, useState } from 'react'
-import { Flame, House, Loader2, Sun, Thermometer } from 'lucide-react'
+import { House, Loader2, Sun, Thermometer, Wallet } from 'lucide-react'
 import { useStore } from '../store/useStore'
 import { useAnnualRunner, useAnnualStore } from '../store/useAnnual'
 import { CLIMATE_PROFILES } from '../sim/climate'
-import type { AnnualResult } from '../sim/annual'
+import type { AnnualResult, MonthStats } from '../sim/annual'
 import { BarChart } from './BarChart'
 import { Legend, LineChart, type Series } from './LineChart'
 import { Kpi, KpiGroup, KpiPanel, Segmented } from './controls'
 import { SERIES } from './colors'
 import { fmtW } from './format'
+import { euro } from './money'
 import { fmtM3, gasM3 } from '../model/gas'
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const MONTH_START = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
 const OUTSIDE_COLOR = '#8a919c'
 
-type AnnualChart = 'monthly' | 'temps' | 'load'
+type AnnualChart = 'monthly' | 'bill' | 'temps' | 'load'
 
 const kwh = (v: number) => (v >= 10000 ? `${(v / 1000).toFixed(1)} MWh` : `${Math.round(v).toLocaleString()} kWh`)
 const dayLabel = (d: number) => {
@@ -80,7 +81,7 @@ export function AnnualBar() {
         ) : status === 'error' ? (
           <span className="text-warn">Simulation failed</span>
         ) : result ? (
-          <span>{useWeather && weather?.year ? weather.year : '1 Jan – 31 Dec'} · {result.ms < 1000 ? `${Math.round(result.ms)} ms` : `${(result.ms / 1000).toFixed(1)} s`}</span>
+          <span>{useWeather && weather?.year ? weather.year : '1 January to 31 December'}</span>
         ) : null}
       </div>
     </>
@@ -106,40 +107,34 @@ export function AnnualBody() {
 function AnnualResults({ r }: { r: AnnualResult }) {
   const [chart, setChart] = useState<AnnualChart>('monthly')
   const s = useStore((st) => st.house.simulation)
-  const gas = r.sourceType === 'gasboiler'
   const t = r.totals
   const batteryOn = useStore((st) => st.house.battery.enabled)
+  const gas = t.heatGas + t.dhwGas
+  const network = t.heatDistrict + t.dhwDistrict
+  const list = (rows: [string, number][], fmt: (v: number) => string) =>
+    rows
+      .filter(([, v]) => v >= 0.5)
+      .map(([l, v]) => `${l} ${fmt(v)}`)
+      .join('\n')
   return (
     <>
       <KpiPanel>
         <KpiGroup icon={<House size={12} />} title="Heat demand · year">
-          <Kpi label="Total" value={kwh(t.heat)} tip={`${t.heatingHours.toLocaleString()} h with heating on`} />
-          <Kpi label="Per m² floor" value={`${Math.round(t.heat / t.floorArea)} kWh/m²`} tip={`${Math.round(t.floorArea)} m² heated floor area`} />
-          <Kpi label="Peak load" value={fmtW(t.peakLoad)} tip={`At ${t.peakOutside.toFixed(1)} °C outside`} />
+          <Kpi label="Per m² floor" value={`${Math.round(t.heat / t.floorArea)} kWh/m²`} tip={`${kwh(t.heat)} for ${Math.round(t.floorArea)} m² of heated floor`} />
+          <Kpi label="Peak load" value={fmtW(t.peakLoad)} tip={`The most heat needed at once, at ${t.peakOutside.toFixed(1)} °C outside\n${t.heatingHours.toLocaleString()} h a year with heating on`} />
+          {t.scop > 0 && <Kpi label="SCOP" value={t.scop.toFixed(2)} tip={`Heat from the heat pump per kWh of electricity over the year\n${Math.round(t.starts).toLocaleString()} starts`} />}
+          {t.hotWater > 0.5 && <Kpi label="Hot water" value={kwh(t.hotWater)} tip={t.collector > 0.5 ? `Heat from taps and showers\n${kwh(t.collector)} from the solar collectors` : 'Heat from taps and showers'} />}
         </KpiGroup>
-        <KpiGroup icon={<Flame size={12} />} title="Energy and cost · year">
+        <KpiGroup icon={<Wallet size={12} />} title="Energy and cost · year">
+          <Kpi label="Energy bill" value={euro(t.bill)} tip={`Everything bought minus solar power sold, about ${euro(t.bill / 12)} a month\nWithout standing charges and tax credit\nHeating, hot water and cooling: ${euro(t.cost)} before solar`} />
+          {gas > 0.5 && <Kpi label="Gas" value={fmtM3(gasM3(gas, s))} tip={list([['Heating', gasM3(t.heatGas, s)], ['Hot water', gasM3(t.dhwGas, s)]], fmtM3)} />}
+          {network > 0.5 && <Kpi label="Network heat" value={`${(network / 277.78).toFixed(1)} GJ`} tip={list([['Heating', t.heatDistrict], ['Hot water', t.dhwDistrict]], kwh)} />}
           <Kpi
-            label={gas ? 'Gas' : 'Electricity'}
-            value={gas ? fmtM3(gasM3(t.input, s)) : kwh(t.input)}
-            tip={
-              gas
-                ? `${kwh(t.input)} of gas${t.fan > 0 ? `\n+ ${Math.round(t.fan)} kWh electricity for fans` : ''}`
-                : r.sourceType
-                  ? `${(t.input / 12).toFixed(0)} kWh per month on average${t.fan > 0 ? `\n+ ${Math.round(t.fan)} kWh for fans` : ''}`
-                  : 'No heat source'
-            }
+            label="Electricity"
+            value={kwh(t.gridImport)}
+            tip={`Bought from the grid\n${list([['Heating', t.heatElec], ['Hot water', t.dhwElec], ['Cooling', t.coolElec], ['Fans', t.fans], ['Car', t.ev], ['Household', t.household], ['− Own solar power', t.pvHousehold + t.pvHeating]], kwh)}\nHighest hour ${fmtW(t.peakGrid)}`}
           />
-          <Kpi
-            label={gas ? 'Efficiency' : 'SCOP'}
-            value={t.seasonal ? (gas ? `${(t.seasonal * 100).toFixed(0)} %` : t.seasonal.toFixed(2)) : '—'}
-            tip={gas ? 'Seasonal efficiency of the boiler' : 'Seasonal COP: heat delivered per kWh of electricity'}
-          />
-          <Kpi label="Running cost" value={`€${Math.round(t.cost).toLocaleString()}`} tip={`€${Math.round(t.cost / 12)} per month on average`} />
-          <Kpi
-            label="CO₂"
-            value={t.co2 >= 1000 ? `${(t.co2 / 1000).toFixed(2)} t` : `${Math.round(t.co2)} kg`}
-            tip={gas ? `${s.gasCo2PerM3} kg per m³ of gas` : `${s.electricityCo2} kg per kWh of electricity`}
-          />
+          <Kpi label="CO₂" value={t.co2 >= 1000 ? `${(t.co2 / 1000).toFixed(2)} t` : `${Math.round(t.co2)} kg`} tip="From heating, hot water, cooling and fans" />
         </KpiGroup>
         <KpiGroup icon={<Sun size={12} />} title="Solar · year">
           <Kpi
@@ -153,10 +148,10 @@ function AnnualResults({ r }: { r: AnnualResult }) {
               label="PV savings"
               value={`€${Math.round(t.pvSavings).toLocaleString()}`}
               tone="good"
-              tip={`${Math.round(t.pvHeating).toLocaleString()} kWh to heating${t.heatingElec > 0 ? ` (${Math.round((t.pvHeating / t.heatingElec) * 100)}% of its electricity)` : ''}\n${Math.round(t.pvExport).toLocaleString()} kWh exported`}
+              tip={`${Math.round(t.pvHousehold + t.pvHeating).toLocaleString()} kWh used in the house\n${Math.round(t.pvExport).toLocaleString()} kWh exported`}
             />
           )}
-          {t.pvKwp > 0 && batteryOn && (
+          {batteryOn && (
             <Kpi
               label="Battery"
               value={kwh(t.batteryDischarged)}
@@ -165,12 +160,13 @@ function AnnualResults({ r }: { r: AnnualResult }) {
           )}
         </KpiGroup>
         <KpiGroup icon={<Thermometer size={12} />} title="Comfort · year">
-          <Kpi label="Overheating" value={`${Math.round(t.overheat).toLocaleString()} h`} tone={t.overheat > 300 ? 'warn' : undefined} tip="Hours with a room above 25 °C" />
+          <Kpi label="Too warm" value={`${Math.round(t.overheat).toLocaleString()} h`} tone={t.overheat > 300 ? 'warn' : undefined} tip="Hours with a room above 25 °C" />
+          {t.cooled > 0.5 && <Kpi label="Cooling" value={kwh(t.cooled)} tip={`Heat taken out of the rooms with ${kwh(t.coolElec)} of electricity`} />}
           <Kpi
             label="Too cold"
             value={`${Math.round(t.underheated).toLocaleString()} h`}
-            tone={t.underheated > 50 ? 'warn' : undefined}
-            tip="Hours with a room more than 1 K below setpoint\nduring comfort hours"
+            tone={t.underheated > 700 ? 'warn' : undefined}
+            tip="Hours with a room more than 1 °C below its thermostat,\nin the hours it should be warm. An hour or so each morning\nis normal when the night is cooler"
           />
         </KpiGroup>
       </KpiPanel>
@@ -182,17 +178,22 @@ function AnnualResults({ r }: { r: AnnualResult }) {
 }
 
 function AnnualCharts({ r, chart, setChart }: { r: AnnualResult; chart: AnnualChart; setChart: (c: AnnualChart) => void }) {
-  const gas = r.sourceType === 'gasboiler'
   const sim = useStore((st) => st.house.simulation)
-  const monthly: Series[] = useMemo(
-    () => [
-      { id: 'heat', label: 'Heat delivered', color: SERIES[1], values: r.monthly.map((m) => m.heat) },
-      { id: 'input', label: gas ? 'Gas used' : 'Electricity used', color: SERIES[0], values: r.monthly.map((m) => m.input + m.fan) },
-      { id: 'solar', label: 'Solar gains', color: SERIES[2], values: r.monthly.map((m) => m.solar) },
-      ...(r.totals.pvKwp > 0 ? [{ id: 'pv', label: 'PV output', color: SERIES[3], values: r.monthly.map((m) => m.pv) }] : []),
-    ],
-    [r, gas],
-  )
+  const monthly: Series[] = useMemo(() => {
+    const row = (id: string, label: string, color: string, of: (m: MonthStats) => number): Series[] => {
+      const values = r.monthly.map(of)
+      return values.some((v) => v >= 0.5) ? [{ id, label, color, values }] : []
+    }
+    return [
+      ...row('heat', 'Heat to rooms', SERIES[1], (m) => m.heat),
+      ...row('elec', 'Electricity used', SERIES[0], (m) => m.heatElec + m.dhwElec + m.coolElec + m.fans + m.ev + m.household),
+      ...row('solar', 'Sun through windows', SERIES[2], (m) => m.solar),
+      ...row('pv', 'Solar panels', SERIES[3], (m) => m.pv),
+      ...row('gas', 'Gas used', SERIES[5], (m) => m.heatGas + m.dhwGas),
+      ...row('network', 'Network heat', SERIES[6], (m) => m.heatDistrict + m.dhwDistrict),
+    ]
+  }, [r])
+  const bill: Series[] = useMemo(() => [{ id: 'bill', label: 'Energy bill', color: SERIES[0], values: r.monthly.map((m) => m.bill) }], [r])
   const days = useMemo(() => Float32Array.from({ length: 365 }, (_, i) => i), [])
   const temps: Series[] = useMemo(
     () => [
@@ -222,11 +223,12 @@ function AnnualCharts({ r, chart, setChart }: { r: AnnualResult; chart: AnnualCh
           onChange={setChart}
           options={[
             { value: 'monthly', label: 'Monthly energy' },
+            { value: 'bill', label: 'Bill' },
             { value: 'temps', label: 'Temperatures' },
             { value: 'load', label: 'Load curve' },
           ]}
         />
-        <Legend series={chart === 'monthly' ? monthly : chart === 'temps' ? temps : load.series} />
+        <Legend series={chart === 'monthly' ? monthly : chart === 'bill' ? bill : chart === 'temps' ? temps : load.series} />
       </div>
       {chart === 'monthly' && (
         <BarChart
@@ -234,9 +236,10 @@ function AnnualCharts({ r, chart, setChart }: { r: AnnualResult; chart: AnnualCh
           series={monthly}
           format={(v) => `${Math.round(v).toLocaleString()} kWh`}
           axisFormat={(v) => `${v}`}
-          formatSeries={gas ? (v, id) => (id === 'input' ? `${Math.round(v).toLocaleString()} kWh · ${fmtM3(gasM3(v, sim))}` : undefined) : undefined}
+          formatSeries={(v, id) => (id === 'gas' ? `${Math.round(v).toLocaleString()} kWh · ${fmtM3(gasM3(v, sim))}` : undefined)}
         />
       )}
+      {chart === 'bill' && <BarChart categories={MONTHS} series={bill} format={euro} axisFormat={(v) => `€${v}`} />}
       {chart === 'temps' && (
         <LineChart
           times={days}

@@ -1,42 +1,56 @@
-import { useStore } from '../store/useStore'
+import { useStore, type Tool } from '../store/useStore'
 import { useToolState } from '../editor/ToolLayer'
 import { useSimulation } from '../store/useSimulation'
 import { TEMP_RANGE, WALL_STYLES, tempGradientCSS } from './colors'
 import { Segmented } from './controls'
-import { House, Plus } from 'lucide-react'
+import { useState } from 'react'
+import { House, Plus, Ruler } from 'lucide-react'
+import { activeAddItem } from './addItems'
 import { useRoofAvailable } from '../editor/display'
-import { RoofIcon } from './RightPanel'
+import { RoofIcon } from './icons'
 import { compassEls } from '../editor/Sun'
+import { useActiveLevel } from '../store/useStore'
+import type { Vec2 } from '../model/types'
 
 const gradient = tempGradientCSS()
 
-function hintFor(tool: string, chain: number, rectStart: boolean, view: string, editRoof = false): string {
+const TYPED = 'type a size and press Enter'
+
+/** One short sentence: what to do next with the active tool. */
+function hintFor(tool: Tool, variant: string | null, chain: number, rectStart: boolean, view: string, editRoof: boolean, several: boolean): string {
   switch (tool) {
     case 'wall':
-      return chain === 0
-        ? 'Click to start a wall · snaps to corners and walls · ⇧ for free placement'
-        : 'Click to add the next corner · click the first point to close · Esc or right-click to finish'
+      return chain === 0 ? 'Click where the wall starts' : `Click the next corner, or ${TYPED} (4.2) · Esc to finish`
+    case 'divider':
+      return chain === 0 ? 'Click where the division starts, on a wall' : 'Click where it ends'
+    case 'calibrate':
+      return chain === 0 ? 'Click one end of something you know the length of, such as a wall' : 'Now click its other end'
     case 'room':
-      return rectStart ? 'Click the opposite corner · Esc to cancel' : 'Click the first corner of a rectangular room'
-    case 'window':
-      return 'Hover a wall and click to cut in a window · red means it would overlap another opening'
-    case 'door':
-      return 'Hover a wall and click to add a door · exterior doors lose heat, interior doors connect rooms'
-    case 'radiator':
-      return 'Hover a wall and click to mount a radiator on that side'
+      return rectStart ? `Click the opposite corner, or ${TYPED} (4x3) · Esc to cancel` : 'Click the first corner of the room'
     case 'roof':
-      return rectStart
-        ? 'Click the opposite corner · Esc to cancel'
-        : 'Click two corners to draw a roof section · snaps to wall corners · overlapping sections make L-shapes'
+      return rectStart ? `Click the opposite corner, or ${TYPED} (8x6)` : 'Click a corner of the house to start the roof · overlap sections for an L-shape'
+    case 'stairs':
+      return rectStart ? 'Click the opposite corner' : `Click a corner of the ${variant === 'open' ? 'open floor' : 'stairwell'}, on the floor it starts from`
+    case 'addon':
+      return rectStart ? `Click the opposite corner, or ${TYPED} (3x5)` : `Click where the ${variant ?? 'extension'} meets the house`
+    case 'window':
+    case 'door':
+      return `Click a wall to add a ${variant === 'glass' ? 'glass door' : tool} · red means there is no space`
+    case 'radiator':
+      return 'Click a wall, on the side of the room'
     case 'pv':
-      return 'Hover a roof face to place solar panels on it · click to place · red means it hangs over the edge'
+    case 'roofWindow':
+    case 'dormer':
+      return `Click a roof slope to place ${tool === 'pv' ? 'solar panels' : tool === 'dormer' ? 'the dormer' : 'the window'} · red means it does not fit`
     case 'heatSource':
-      return 'Click inside a room to place the heat source'
+    case 'device':
+      return `Click in a room to place the ${(activeAddItem(tool, variant)?.label ?? 'device').toLowerCase()}`
+    case 'obstacle':
+      return `Click in the garden to place the ${variant === 'tree' ? 'tree' : 'building'}`
     default:
-      if (editRoof) return 'Editing the roof · select sections, gable walls or panels · drag to move · F draws a section, S places panels · Esc to leave'
-      return view === 'plan'
-        ? 'Click to select · drag selected walls, corners, radiators and the heat source · drag empty space or middle-drag to pan'
-        : 'Click to select · drag objects to move · drag empty space to orbit, middle-drag to pan, scroll to zoom'
+      if (several) return 'Drag to move them all · Shift+click adds or removes one'
+      if (editRoof) return 'Click a part of the roof to change it, drag to move it · Esc to go back'
+      return view === 'plan' ? 'Click to select · drag to move · drag empty space to pan' : 'Click to select · drag to move · drag empty space to turn, scroll to zoom'
   }
 }
 
@@ -45,13 +59,18 @@ export function Hud() {
   const editRoofHint = useStore((s) => s.editRoof)
   const view = useStore((s) => s.view)
   const setpoint = useStore((s) => s.house.simulation.setpoint)
-  const { cursor, chain, rectStart } = useToolState()
+  const variant = useStore((s) => s.variant)
+  const several = useStore((s) => s.group.length > 1)
+  const dimensions = useStore((s) => s.dimensions)
+  const setDimensions = useStore((s) => s.setDimensions)
+  const { cursor, chain, rectStart, typed, calibration: calibrating } = useToolState()
   const sim = useSimulation()
   const cutaway = useStore((s) => s.cutaway)
   const setCutaway = useStore((s) => s.setCutaway)
   const hasNeighbour = useStore((s) => s.house.walls.some((w) => w.exposure === 'neighbour'))
   const hasUnheated = useStore((s) => s.house.walls.some((w) => w.exposure === 'unheated'))
-  const boundaryKinds = [...(hasNeighbour ? (['neighbour'] as const) : []), ...(hasUnheated ? (['unheated'] as const) : [])]
+  const hasSoil = useStore((s) => s.house.walls.some((w) => w.exposure === 'ground'))
+  const boundaryKinds = [...(hasSoil ? (['ground'] as const) : []), ...(hasNeighbour ? (['neighbour'] as const) : []), ...(hasUnheated ? (['unheated'] as const) : [])]
   return (
     <>
       <div className="hud hud--legend">
@@ -74,7 +93,7 @@ export function Hud() {
         )}
       </div>
       <div className="hud hud--hint">
-        <span>{hintFor(tool, chain, rectStart, view, editRoofHint)}</span>
+        {typed ? <span className="typed">{typed.replace('x', ' × ')} m<small>Enter to place</small></span> : calibrating ? <span>Type how long that line is in reality</span> : <span>{hintFor(tool, variant, chain, rectStart, view, editRoofHint, several)}</span>}
       </div>
       {view === '3d' && (
         <div className="hud hud--walls">
@@ -89,9 +108,17 @@ export function Hud() {
           />
         </div>
       )}
+      {view === 'plan' && (
+        <div className="hud hud--walls">
+          <button className={`hud-toggle ${dimensions ? 'is-on' : ''}`} aria-pressed={dimensions} onClick={() => setDimensions(!dimensions)}>
+            <Ruler size={13} /> Sizes
+          </button>
+        </div>
+      )}
       <div className="hud hud--coords">
         {cursor ? `x ${cursor.x.toFixed(2)}  y ${cursor.y.toFixed(2)} m` : `${sim.zones.rooms.length} room${sim.zones.rooms.length === 1 ? '' : 's'}`}
       </div>
+      <Calibration />
       <FloorPicker />
       <Compass />
     </>
@@ -174,5 +201,48 @@ function Compass() {
         <span />
       </div>
     </div>
+  )
+}
+
+/** After clicking two points on a plan image: ask how far apart they really are. */
+function Calibration() {
+  const line = useToolState((s) => s.calibration)
+  return line ? <CalibrationForm key={`${line.a.x},${line.a.y},${line.b.x},${line.b.y}`} a={line.a} b={line.b} /> : null
+}
+
+function CalibrationForm({ a, b }: { a: Vec2; b: Vec2 }) {
+  const level = useActiveLevel()
+  const update = useStore((s) => s.updateLevel)
+  const setTool = useStore((s) => s.setTool)
+  const now = Math.hypot(b.x - a.x, b.y - a.y)
+  const [text, setText] = useState(now.toFixed(2))
+  const real = Number(text.replace(',', '.'))
+  const ok = Number.isFinite(real) && real > 0.1 && real < 200
+  const apply = () => {
+    const u = level.underlay
+    if (!ok || !u) return
+    const f = real / now
+    // The first point stays where it is.
+    update(level.id, { underlay: { ...u, scale: u.scale * f, x: a.x + (u.x - a.x) * f, y: a.y + (u.y - a.y) * f } })
+    useToolState.setState({ calibration: null })
+    setTool('wall')
+  }
+  return (
+    <form
+      className="hud calibrate"
+      onSubmit={(e) => {
+        e.preventDefault()
+        apply()
+      }}
+    >
+      <label htmlFor="calibrate-length">How long is this line really?</label>
+      <span className="field__input">
+        <input id="calibrate-length" autoFocus value={text} inputMode="decimal" onChange={(e) => setText(e.target.value)} onFocus={(e) => e.target.select()} />
+        <span className="field__unit">m</span>
+      </span>
+      <button className="btn btn--primary" disabled={!ok}>
+        Set size and draw walls
+      </button>
+    </form>
   )
 }

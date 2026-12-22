@@ -1,4 +1,5 @@
 import { Children, isValidElement, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { X } from 'lucide-react'
 
 /** Compact numeric input with unit suffix; drag the label horizontally to scrub. */
 export function NumberField({
@@ -239,6 +240,7 @@ export function IconButton({
   disabled,
   shortcut,
   variant,
+  caption,
 }: {
   icon: ReactNode
   label: string
@@ -247,6 +249,8 @@ export function IconButton({
   disabled?: boolean
   shortcut?: string
   variant?: 'ghost' | 'tool'
+  /** short name shown under the icon */
+  caption?: string
 }) {
   return (
     <button
@@ -257,6 +261,103 @@ export function IconButton({
       data-tip={shortcut ? `${label}  ${shortcut}` : label}
     >
       {icon}
+      {caption && <small>{caption}</small>}
     </button>
+  )
+}
+
+/** A labelled on/off setting. */
+export function CheckField({ label, checked, onChange, hint, disabled }: { label: string; checked: boolean; onChange: (v: boolean) => void; hint?: string; disabled?: boolean }) {
+  return (
+    <label className="field field--check" title={hint}>
+      <span className="field__label">{label}</span>
+      <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
+    </label>
+  )
+}
+
+/** Settings most people never touch, folded away. */
+export function Advanced({ children, label = 'Advanced' }: { children: ReactNode; label?: string }) {
+  return (
+    <details className="advanced">
+      <summary>{label}</summary>
+      <div className="advanced__body">{children}</div>
+    </details>
+  )
+}
+
+/** Whole sections of a tab that few people need, folded away at the end. */
+export function Fold({ title, hint, children }: { title: string; hint: string; children: ReactNode }) {
+  return (
+    <details className="fold">
+      <summary>
+        {title}
+        <small>{hint}</small>
+      </summary>
+      {children}
+    </details>
+  )
+}
+
+/** A name that is edited in place and saved when you leave it (one undo step). */
+export function NameInput({ value, onChange, className, label }: { value: string; onChange: (v: string) => void; className?: string; label: string }) {
+  const [text, setText] = useState(value)
+  useEffect(() => setText(value), [value])
+  const cancel = useRef(false)
+  return (
+    <input
+      className={className}
+      value={text}
+      spellCheck={false}
+      aria-label={label}
+      onChange={(e) => setText(e.target.value)}
+      onClick={(e) => e.stopPropagation()}
+      onBlur={() => {
+        const next = text.trim()
+        if (!cancel.current && next && next !== value) onChange(next)
+        else setText(value)
+        cancel.current = false
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') cancel.current = true
+        if (e.key === 'Enter' || e.key === 'Escape') (e.target as HTMLInputElement).blur()
+      }}
+    />
+  )
+}
+
+/** Panel in the middle of the screen. Escape and a click beside it close it. */
+export function Modal({ title, onClose, children, wide, actions }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean; actions?: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const close = useRef(onClose)
+  close.current = onClose
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null
+    ref.current?.focus()
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopImmediatePropagation()
+        close.current()
+      } else if (!(e.target as HTMLElement).closest?.('.modal')) e.stopImmediatePropagation()
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      before?.focus?.()
+    }
+  }, [])
+  return (
+    <div className="modal-back" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className={`modal ${wide ? 'modal--wide' : ''}`} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} ref={ref}>
+        <header className="modal__head">
+          <h2>{title}</h2>
+          {actions}
+          <button className="icon-btn icon-btn--ghost" onClick={onClose} aria-label="Close">
+            <X size={16} />
+          </button>
+        </header>
+        <div className="modal__body">{children}</div>
+      </div>
+    </div>
   )
 }

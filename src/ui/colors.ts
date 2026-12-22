@@ -55,4 +55,5 @@ export const WALL_STYLES = {
   outside: { fill: '#fbfbfc', inactive: '#f1f2f4', edge: '#a3aab5', label: 'Outside wall', inflate: 0 },
   neighbour: { fill: '#c9bcef', inactive: '#d6cdf2', edge: '#7d6cc2', label: 'Party wall · heated neighbour', inflate: 0.006 },
   unheated: { fill: '#bcd4e6', inactive: '#cbdcea', edge: '#6b8ca6', label: 'Wall to unheated space', inflate: 0.004 },
+  ground: { fill: '#d9cbb6', inactive: '#e3d9c8', edge: '#94805f', label: 'Wall against soil', inflate: 0.003 },
 } as const

@@ -1,5 +1,5 @@
-import type { PvArray, RoofEndKey, Vec2 } from './types'
-import type { RoofShape } from './roof'
+import type { Dormer, PvArray, RoofEndKey, RoofWindow, Vec2 } from './types'
+import { MANSARD_STEEP, type RoofShape } from './roof'
 
 /**
  * Explicit geometry of a roof section: its faces (for drawing, placing PV
@@ -108,6 +108,19 @@ export function roofGeometry(r: RoofShape): RoofGeometry {
     faces.push(face(1, [W(u1 + e, v1 + e, low), W(u0 - e, v1 + e, low), W(u0 - e, vc, r.rise), W(u1 + e, vc, r.rise)]))
     end('a', [W(u0, v0, 0), W(u0, v1, 0), W(u0, vc, r.rise)])
     end('b', [W(u1, v1, 0), W(u1, v0, 0), W(u1, vc, r.rise)])
+  } else if (r.type === 'mansard') {
+    // Two slopes per side: steep to the break, then shallow to the ridge.
+    const es = Math.min(e, 0.12)
+    const lowS = -es * Math.tan(MANSARD_STEEP)
+    const vc = (v0 + v1) / 2
+    const b = r.breakIn
+    const h = r.breakRise
+    faces.push(face(0, [W(u0 - es, v0 - es, lowS), W(u1 + es, v0 - es, lowS), W(u1 + es, v0 + b, h), W(u0 - es, v0 + b, h)]))
+    faces.push(face(1, [W(u1 + es, v1 + es, lowS), W(u0 - es, v1 + es, lowS), W(u0 - es, v1 - b, h), W(u1 + es, v1 - b, h)]))
+    faces.push(face(2, [W(u0 - es, v0 + b, h), W(u1 + es, v0 + b, h), W(u1 + es, vc, r.rise), W(u0 - es, vc, r.rise)]))
+    faces.push(face(3, [W(u1 + es, v1 - b, h), W(u0 - es, v1 - b, h), W(u0 - es, vc, r.rise), W(u1 + es, vc, r.rise)]))
+    end('a', [W(u0, v0, 0), W(u0, v1, 0), W(u0, v1 - b, h), W(u0, vc, r.rise), W(u0, v0 + b, h)])
+    end('b', [W(u1, v1, 0), W(u1, v0, 0), W(u1, v0 + b, h), W(u1, vc, r.rise), W(u1, v1 - b, h)])
   } else if (r.type === 'shed') {
     const high = r.rise + e * t
     faces.push(face(0, [W(u0 - e, v0 - e, low), W(u1 + e, v0 - e, low), W(u1 + e, v1 + e, high), W(u0 - e, v1 + e, high)]))
@@ -248,4 +261,73 @@ export function pvLayout(a: PvArray, f: RoofFace): PvLayout {
 export function faceCoords(f: RoofFace, p: V3): [number, number] {
   const d = sub(p, f.origin)
   return [dot(d, f.uDir), dot(d, f.vDir)]
+}
+
+/** World point at face coordinates (u, v), lifted off the surface along its normal. */
+export function facePoint(f: RoofFace, u: number, v: number, lift = 0): V3 {
+  return add(add(add(f.origin, mul(f.uDir, u)), mul(f.vDir, v)), mul(f.normal, lift))
+}
+
+/** Horizontal direction a face looks towards (zero for flat faces). */
+export function faceOutward(f: RoofFace): Vec2 {
+  const l = Math.hypot(f.normal[0], f.normal[2])
+  return l < 1e-6 ? { x: 0, y: 0 } : { x: f.normal[0] / l, y: f.normal[2] / l }
+}
+
+/* ---------------- roof windows and dormers ---------------- */
+
+const rectFits = (f: RoofFace, u: number, v: number, w: number, h: number, m = 0.05) =>
+  ([[u - m, v - m], [u + w + m, v - m], [u + w + m, v + h + m], [u - m, v + h + m]] as [number, number][]).every(([a, b]) => inPoly(f.poly2, a, b))
+
+export function roofWindowFits(w: Pick<RoofWindow, 'u' | 'v' | 'width' | 'height'>, f: RoofFace): boolean {
+  return rectFits(f, w.u, w.v, w.width, w.height)
+}
+
+export interface DormerGeometry {
+  front: V3[]
+  cheeks: [V3[], V3[]]
+  roof: V3[]
+  /** glass in the front wall, slightly proud of it */
+  glass: V3[]
+  outward: Vec2
+  /** m² */
+  frontArea: number
+  cheekArea: number
+  roofArea: number
+  /** roof slope the dormer replaces, m² */
+  cutArea: number
+  /** extra room volume, m³ */
+  volume: number
+  fits: boolean
+}
+
+export function dormerGeometry(d: Dormer, f: RoofFace): DormerGeometry | null {
+  if (f.flat || f.tilt < 0.1) return null
+  const up: V3 = [0, d.height, 0]
+  const run = d.height / Math.sin(f.tilt) // along the slope until the flat roof meets it
+  const depth = d.height / Math.tan(f.tilt)
+  const a = facePoint(f, d.u, d.v)
+  const b = facePoint(f, d.u + d.width, d.v)
+  const c = facePoint(f, d.u + d.width, d.v + run)
+  const e = facePoint(f, d.u, d.v + run)
+  const A = add(a, up)
+  const B = add(b, up)
+  const outward = faceOutward(f)
+  const o: V3 = [outward.x * 0.03, 0, outward.y * 0.03]
+  const g = Math.sqrt(Math.max(0.05, Math.min(0.9, d.glazing)))
+  const at = (s: number, h: number): V3 => add(add(a, mul(f.uDir, s * d.width)), add([0, h * d.height, 0], o))
+  const m = (1 - g) / 2
+  return {
+    front: [a, b, B, A],
+    cheeks: [[a, A, e], [b, c, B]],
+    roof: [A, B, c, e],
+    glass: [at(m, m), at(1 - m, m), at(1 - m, 1 - m), at(m, 1 - m)],
+    outward,
+    frontArea: d.width * d.height,
+    cheekArea: depth * d.height,
+    roofArea: d.width * depth,
+    cutArea: d.width * run,
+    volume: (depth * d.height * d.width) / 2,
+    fits: rectFits(f, d.u, d.v, d.width, run, 0.02),
+  }
 }
