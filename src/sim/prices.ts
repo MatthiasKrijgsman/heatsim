@@ -184,35 +184,41 @@ async function getJson(url: string, signal?: AbortSignal): Promise<unknown> {
     const res = await fetch(url, { signal })
     if (res.ok) return res.json()
     if (res.status !== 429 || attempt >= 2) throw new Error(`Price download failed (${res.status})`)
-    // The free service allows two requests a minute and says how long to wait.
+    // Too many requests: the service says how long to wait.
     await wait((Number(res.headers.get('Retry-After')) || 30) * 1000, signal)
   }
 }
 
-/** Dutch day-ahead electricity prices for a calendar year, from Energy-Charts (CC BY 4.0, Bundesnetzagentur | SMARD.de). */
-export async function fetchElectricityYear(year: number, signal?: AbortSignal): Promise<number[]> {
-  const json = (await getJson(`https://api.energy-charts.info/price?bzn=NL&start=${year}-01-01&end=${year}-12-31`, signal)) as {
-    unix_seconds?: number[]
-    price?: (number | null)[]
-  }
-  const t = json.unix_seconds ?? []
-  return seriesFromPoints(t.map((sec, i) => ({ ms: sec * 1000, value: (json.price?.[i] ?? NaN) / 1000 })), year, 'elec')
+/** The feed refuses more than a month per request, counted from the first day. */
+const CHUNK_DAYS = 28
+
+/** A calendar year of Dutch market prices before tax from EnergyZero's public price feed, which browsers may call directly. */
+async function fetchYear(year: number, kind: 'elec' | 'gas', signal?: AbortSignal): Promise<number[]> {
+  const end = Date.UTC(year + 1, 0, 1)
+  const starts: number[] = []
+  for (let t = Date.UTC(year, 0, 1) - DAY_MS; t < end; t += CHUNK_DAYS * DAY_MS) starts.push(t)
+  const points: { ms: number; value: number }[] = []
+  // A few at a time: quick enough, and gentle on a free service.
+  for (let i = 0; i < starts.length; i += 4)
+    await Promise.all(
+      starts.slice(i, i + 4).map(async (t) => {
+        const from = new Date(t).toISOString()
+        const till = new Date(Math.min(end, t + CHUNK_DAYS * DAY_MS) - 1).toISOString()
+        const json = (await getJson(
+          `https://api.energyzero.nl/v1/energyprices?fromDate=${from}&tillDate=${till}&interval=4&usageType=${kind === 'gas' ? 3 : 1}&inclBtw=false`,
+          signal,
+        )) as { Prices?: { price: number; readingDate: string }[] }
+        for (const p of json.Prices ?? []) points.push({ ms: Date.parse(p.readingDate), value: p.price })
+      }),
+    )
+  return seriesFromPoints(points, year, kind)
 }
 
-/** Dutch daily gas prices for a calendar year, €/m³ before tax, from EnergyZero's public price feed. */
-export async function fetchGasYear(year: number, signal?: AbortSignal): Promise<number[]> {
-  const points: { ms: number; value: number }[] = []
-  for (let q = 0; q < 4; q++) {
-    const from = new Date(Date.UTC(year, q * 3, 1) - DAY_MS).toISOString()
-    const till = new Date(Date.UTC(year, q * 3 + 3, 1)).toISOString()
-    const json = (await getJson(
-      `https://api.energyzero.nl/v1/energyprices?fromDate=${from}&tillDate=${till}&interval=4&usageType=3&inclBtw=false`,
-      signal,
-    )) as { Prices?: { price: number; readingDate: string }[] }
-    for (const p of json.Prices ?? []) points.push({ ms: Date.parse(p.readingDate), value: p.price })
-  }
-  return seriesFromPoints(points, year, 'gas')
-}
+/** Hourly day-ahead electricity prices, €/kWh. */
+export const fetchElectricityYear = (year: number, signal?: AbortSignal) => fetchYear(year, 'elec', signal)
+
+/** Daily gas prices, €/m³. */
+export const fetchGasYear = (year: number, signal?: AbortSignal) => fetchYear(year, 'gas', signal)
 
 /** Average, lowest and highest value per month of a yearly series. */
 export function monthlyMeans(values: number[]): number[] {

@@ -10,7 +10,8 @@ import { SERIES } from './colors'
 
 const THIS_YEAR = new Date().getFullYear()
 /** Full calendar years on offer; Dutch hourly market prices go back to 2015. */
-const YEARS = Array.from({ length: THIS_YEAR - 2015 }, (_, i) => THIS_YEAR - 1 - i)
+/** Full years the price feed has both electricity and gas for. */
+const YEARS = Array.from({ length: THIS_YEAR - 2018 }, (_, i) => THIS_YEAR - 1 - i)
 
 export function EnergyTab() {
   return (
@@ -110,13 +111,13 @@ function PriceLoader() {
     const failed: string[] = []
     setBusy('Loading electricity prices…')
     try {
-      store({ year, elec: await fetchElectricityYear(year), name: `Dutch market ${year}`, source: 'Energy-Charts.info' })
+      store({ year, elec: await fetchElectricityYear(year), name: `Dutch market ${year}`, source: 'EnergyZero' })
     } catch (e) {
       failed.push(`Electricity: ${reason(e)}`)
     }
     setBusy('Loading gas prices…')
     try {
-      store({ year, gas: await fetchGasYear(year), name: `Dutch market ${year}` })
+      store({ year, gas: await fetchGasYear(year), name: `Dutch market ${year}`, source: 'EnergyZero' })
     } catch (e) {
       failed.push(`Gas: ${reason(e)}`)
     }
@@ -203,17 +204,7 @@ function PriceCard({ data }: { data: PriceData }) {
         <div className="weather-card__title">
           <strong>{data.name}</strong>
           <span>
-            {data.source === 'Energy-Charts.info' ? (
-              <>
-                Electricity:{' '}
-                <a href="https://www.energy-charts.info" target="_blank" rel="noreferrer">
-                  Energy-Charts.info
-                </a>
-                , Bundesnetzagentur | SMARD.de, CC BY 4.0{data.gas ? '. Gas: EnergyZero' : ''}
-              </>
-            ) : (
-              data.source
-            )}
+            {data.source === 'EnergyZero' ? 'Market prices before tax, from EnergyZero' : data.source}
           </span>
         </div>
         <button className="icon-btn icon-btn--ghost" onClick={() => update({ tariff: { ...tariff, data: null } })} aria-label="Remove these prices">

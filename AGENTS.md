@@ -1,6 +1,6 @@
 # HeatSim: notes for coding agents
 
-HeatSim is a browser-only app: draw a house in 3D, add heating, cooling, hot water, PV, a battery and a car charger, and simulate heat loss and heating over 48 h or a full year. There is no backend. State lives in the browser (localStorage), and the only network calls are optional: weather (Open-Meteo) and Dutch market prices (Energy-Charts, EnergyZero).
+HeatSim is a browser-only app: draw a house in 3D, add heating, cooling, hot water, PV, a battery and a car charger, and simulate heat loss and heating over 48 h or a full year. There is no backend. State lives in the browser (localStorage), and the only network calls are optional: weather (Open-Meteo) and Dutch market prices (EnergyZero).
 
 `README.md` is the user-facing feature guide. Read it before you change behaviour, and update it whenever you add or change a feature.
 

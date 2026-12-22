@@ -80,7 +80,7 @@ Everything below is in the Add menu (`E`).
 
 **Report** in the top bar makes a page to print or save as PDF, with plans, rooms, systems and the yearly result.
 
-**Energy prices.** The Energy tab has three kinds of tariff: fixed, day/night, and *Market NL*. For the last one, choose a year and *Load prices*: hourly Dutch day-ahead electricity prices come from [Energy-Charts](https://www.energy-charts.info) (Bundesnetzagentur | SMARD.de, CC BY 4.0) and daily gas prices from EnergyZero. A CSV file with a year of prices can be imported instead. Energy tax, supplier fees and VAT are added on top and can be changed. The energy bill leaves out standing charges and the yearly tax credit.
+**Energy prices.** The Energy tab has three kinds of tariff: fixed, day/night, and *Market NL*. For the last one, choose a year and *Load prices*: hourly Dutch day-ahead electricity prices and daily gas prices come from EnergyZero. A CSV file with a year of prices can be imported instead. Energy tax, supplier fees and VAT are added on top and can be changed. The energy bill leaves out standing charges and the yearly tax credit.
 
 **Year view.** Switch the results panel from *48 h* to *Year* to simulate 1 January – 31 December. It runs in a background worker and re-runs automatically after edits. Pick a climate (Netherlands, UK, France, Germany, Sweden) in the panel or under *Climate for the year* in the Climate tab, with an optional temperature offset. Results: heat demand per m², peak load, energy bill, gas and electricity bought, CO₂, seasonal COP, solar gains, and hours that are too warm or too cold. Charts show energy and bill per month, daily temperatures and the heating load-duration curve. *Use typical …* copies a month's typical conditions into the 48 h run.
 
