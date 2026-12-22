@@ -167,7 +167,10 @@ describe('house design', () => {
     expect(Math.abs(a - b)).toBeLessThan(0.8)
   })
   it('basement walls lose heat to soil', () => {
-    const h = sample((x) => void (x.levels[0].basement = true))
+    const h = sample((x) => {
+      x.levels[0].basement = true
+      x.walls.forEach((w) => void (w.levelId === x.levels[0].id && (w.exposure = 'ground')))
+    })
     const p = detectZones(h).rooms[0].exterior.filter((c) => c.kind === 'wall')
     expect(p.length).toBeGreaterThan(0)
     expect(p.every((c) => c.boundary === 'ground')).toBe(true)

@@ -1,6 +1,7 @@
 import type { House, Opening } from '../model/types'
 import { DEFAULT_BATTERY, HEAT_SOURCES, VENTILATION_PRESETS, isElectricRadiator, makeHeatSource, usesGas } from '../model/defaults'
 import { runAnnual, type AnnualTotals } from './annual'
+import { floorBelowU } from './ground'
 import { detectZones } from './zones'
 
 /** A common improvement: how it changes the house, and a rough price to start from. */
@@ -18,12 +19,17 @@ const outsideArea = (h: House) => {
   let glass = 0
   let roof = 0
   let floor = 0
-  for (const r of detectZones(h).rooms) {
+  let cellarCeiling = 0
+  const cellars = new Set(h.levels.filter((l) => l.basement).map((l) => l.id))
+  const rooms = detectZones(h).rooms
+  for (const r of rooms) {
     for (const c of r.exterior) if (c.boundary === 'outside') c.kind === 'wall' ? (wall += c.area) : c.kind === 'window' && (glass += c.area)
     roof += r.roofArea * r.roofFactor
-    floor += r.groundArea
+    if (!cellars.has(r.levelId)) floor += r.groundArea
+    // Only a cellar that is left cold has anything to gain from a warmer ceiling.
+    else if (!r.heated) cellarCeiling += r.neighbors.reduce((a, n) => a + (n.vertical && n.ua > 0 && rooms[n.room].heated ? n.area : 0), 0)
   }
-  return { wall, glass, roof, floor }
+  return { wall, glass, roof, floor, cellarCeiling }
 }
 const round = (v: number) => Math.max(100, Math.round(v / 100) * 100)
 
@@ -48,8 +54,11 @@ export function availableUpgrades(h: House): Upgrade[] {
     })
   if (b.roofBoundary === 'outside' && b.roofU > 0.2)
     out.push({ id: 'roof', label: 'Insulate the roof', detail: 'To U 0.15', cost: round(a.roof * 90), apply: (x) => ({ ...x, building: { ...x.building, roofU: 0.15 } }) })
-  if (b.floorBoundary !== 'neighbour' && b.floorU > 0.25)
+  if (b.floorBoundary !== 'neighbour' && b.floorU > 0.25 && a.floor > 1)
     out.push({ id: 'floor', label: 'Insulate the ground floor', detail: 'To U 0.2', cost: round(a.floor * 45), apply: (x) => ({ ...x, building: { ...x.building, floorU: 0.2 } }) })
+  const cellar = h.levels.find((l) => l.basement)
+  if (cellar && a.cellarCeiling > 1 && floorBelowU(h, cellar) > 0.35)
+    out.push({ id: 'cellar', label: 'Insulate the basement ceiling', detail: 'To U 0.25, from below', cost: round(a.cellarCeiling * 40), apply: (x) => ({ ...x, levels: x.levels.map((l) => (l.basement ? { ...l, ceilingU: 0.25 } : l)) }) })
   if (b.infiltration > 0.15)
     out.push({ id: 'draught', label: 'Seal draughts', detail: 'Halves the air leakage', cost: 600, apply: (x) => ({ ...x, building: { ...x.building, infiltration: Math.round((x.building.infiltration / 2) * 100) / 100 } }) })
   if (b.ventilation.type !== 'balanced')
@@ -129,6 +138,7 @@ export function scaleLosses(h: House, f: number): House {
   return {
     ...h,
     walls: h.walls.map((w) => (w.open ? w : { ...w, layers: f === 1 ? w.layers : undefined, uValue: Math.min(4, r2(w.uValue * f)) })),
+    levels: h.levels.map((l) => (l.floorU ? { ...l, floorU: Math.min(4, r2(l.floorU * f)) } : l)),
     building: { ...h.building, roofU: Math.min(4, r2(h.building.roofU * f)), floorU: Math.min(4, r2(h.building.floorU * f)), infiltration: Math.min(3, r2(h.building.infiltration * f)) },
   }
 }

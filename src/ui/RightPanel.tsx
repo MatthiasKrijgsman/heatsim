@@ -1,18 +1,19 @@
-import { useRef, useState } from 'react'
+import { Fragment, useRef, useState } from 'react'
 import { AlertTriangle, AppWindow, BatteryCharging, BoxSelect, Car, SolarPanel, Check, ClipboardPaste, Copy, DoorOpen, Droplets, Flame, FlameKindling, Heater, Info, Layers, PanelTop, PenLine, Plus, Snowflake, Trash2, Wrench } from 'lucide-react'
 import { useActiveLevel, useStore } from '../store/useStore'
 import { useSimulation, useTimeIndex } from '../store/useSimulation'
 import { useNow } from './useNow'
-import { DEFAULT_UFH, DEVICE_LABELS, DOOR_PRESETS, FLOOR_COVERINGS, HEAT_SOURCES, RADIATOR_KINDS, ROOM_TYPES, THERMAL_MASS_PRESETS, isElectricRadiator, VENTILATION_PRESETS, WALL_PRESETS, WINDOW_PRESETS } from '../model/defaults'
-import { add, clampOpeningOffset, scale, sub, wallLength } from '../model/geometry'
+import { DEFAULT_UFH, DEVICE_LABELS, DOOR_PRESETS, FLOOR_COVERINGS, HEAT_SOURCES, RADIATOR_KINDS, ROOM_TYPES, SOILS, THERMAL_MASS_PRESETS, isElectricRadiator, VENTILATION_PRESETS, WALL_PRESETS, WINDOW_PRESETS } from '../model/defaults'
+import { MIN_BASEMENT_DEPTH, add, basementDepth, clampOpeningOffset, scale, sub, wallLength } from '../model/geometry'
 import { compassLabel, planAzimuth } from '../sim/solar'
 import { CLIMATE_PROFILES, typicalMonth } from '../sim/climate'
 import { WeatherCard, WeatherLoader } from './WeatherSection'
 import { eavesFor, normRect, roofShapes, sectionShape } from '../model/roof'
 import { MODULE, pvLayout, roofGeometry } from '../model/roofGeometry'
 import { useAnnualStore } from '../store/useAnnual'
-import type { Opening, PvArray, Radiator, RadiatorKind, RoofEndKey, RoomTag, RoofSection as RoofSectionModel, UnderfloorSettings, VentilationType, Wall } from '../model/types'
+import type { Opening, PvArray, Radiator, RadiatorKind, RoofEndKey, RoomTag, RoofSection as RoofSectionModel, SoilType, UnderfloorSettings, VentilationType, Wall } from '../model/types'
 import { exteriorWallU, type Room } from '../sim/zones'
+import { basementFloorU, floorBelowU, soilContacts } from '../sim/ground'
 import { flowTemperature, radiatorOutput } from '../sim/physics'
 import { Advanced, CheckField, Fold, NameInput, NumberField, Section, SelectField, Segmented } from './controls'
 import { InspectorHeader } from './InspectorHeader'
@@ -267,11 +268,14 @@ function WallInspector({ wall }: { wall: Wall }) {
   const allOpenings = useStore((s) => s.house.openings)
   const openings = allOpenings.filter((o) => o.wallId === wall.id)
   const select = useStore((s) => s.select)
-  const contacts = sim.zones.rooms.flatMap((r) => r.exterior.filter((c) => c.id === wall.id).map((c) => ({ room: r.name, area: c.area })))
+  const house = useStore((s) => s.house)
+  const contacts = sim.zones.rooms.flatMap((r) => r.exterior.filter((c) => c.id === wall.id).map((c) => ({ room: r.index, area: c.area, boundary: c.boundary })))
   const extArea = contacts.reduce((a, c) => a + c.area, 0)
   const simSettings = useStore((st) => st.house.simulation)
-  const otherTemp =
-    wall.exposure === 'neighbour' ? simSettings.neighbourTemp : wall.exposure === 'unheated' ? simSettings.unheatedTemp : wall.exposure === 'ground' ? simSettings.groundTemp : simSettings.outsideMean
+  const otherTemp = wall.exposure === 'neighbour' ? simSettings.neighbourTemp : wall.exposure === 'unheated' ? simSettings.unheatedTemp : simSettings.outsideMean
+  const inSoil = wall.exposure === 'ground' ? soilContacts(house, sim.zones.rooms).filter((g) => g.wallId === wall.id) : []
+  const soilArea = inSoil.reduce((a, g) => a + g.area, 0)
+  // In the ground the soil adds its own insulation, so the room's temperature and the soil's decide.
   const lossAtMean = extArea * wall.uValue * (simSettings.setpoint - otherTemp)
   const sideLabel =
     wall.exposure === 'neighbour' ? 'Solid wall shared with neighbour' : wall.exposure === 'unheated' ? 'Solid wall facing unheated space' : wall.exposure === 'ground' ? 'Solid wall against soil' : 'Solid wall exposed to outside'
@@ -302,7 +306,7 @@ function WallInspector({ wall }: { wall: Wall }) {
             { value: 'outside', label: 'Outside', title: 'Outside air' },
             { value: 'neighbour', label: 'Neighbour', title: 'A heated neighbouring dwelling (party wall)' },
             { value: 'unheated', label: 'Unheated', title: 'An unheated space such as a stairwell or garage' },
-            { value: 'ground', label: 'Soil', title: 'Below ground' },
+            { value: 'ground', label: 'Soil', title: 'Against the ground. A basement that sticks out has outside air above garden level' },
           ]}
         />
         <p className="muted small">Only matters where the wall is on the edge of the building. Interior walls between your own rooms are detected automatically.</p>
@@ -351,8 +355,20 @@ function WallInspector({ wall }: { wall: Wall }) {
       <Section title="Heat loss">
         <dl className="kv">
           <dt>{sideLabel}</dt>
-          <dd>{extArea > 0 ? `${extArea.toFixed(1)} m²` : 'Interior'}</dd>
-          {extArea > 0 && (
+          <dd>{extArea > 0 ? `${(wall.exposure === 'ground' ? soilArea : extArea).toFixed(1)} m²` : 'Interior'}</dd>
+          {soilArea > 0 && (
+            <>
+              {extArea - soilArea > 0.05 && (
+                <>
+                  <dt>Above the ground</dt>
+                  <dd>{(extArea - soilArea).toFixed(1)} m²</dd>
+                </>
+              )}
+              <dt>U-value with the soil</dt>
+              <dd>{(inSoil.reduce((a, g) => a + g.area * g.uValue, 0) / soilArea).toFixed(2)} W/m²K</dd>
+            </>
+          )}
+          {extArea > 0 && wall.exposure !== 'ground' && (
             <>
               <dt>Loss at {otherTemp} °C on the other side</dt>
               <dd>{fmtW(lossAtMean)}</dd>
@@ -535,7 +551,9 @@ function RoomInspector({ roomKey }: { roomKey: string }) {
           ))}
         </dl>
         <p className="muted small">
-          At {house.simulation.outsideMean} °C outside (daily mean) and {room.setpoint} °C inside.
+          {room.heated
+            ? `At ${house.simulation.outsideMean} °C outside (daily mean) and ${room.setpoint} °C inside.`
+            : `Unheated: at ${house.simulation.outsideMean} °C outside it settles at about ${sim.designTemps[i].toFixed(1)} °C, on heat from the rooms around it.`}
           {loss.recovered > 0.5 && ` Heat recovery keeps ${fmtW(loss.recovered)} in.`}
         </p>
       </Section>
@@ -569,6 +587,7 @@ function BuildingTab() {
   return (
     <>
       <FloorsSection />
+      <BasementSection />
       <UnderlaySection />
       <RoofSection />
       <BoundariesSection />
@@ -751,6 +770,7 @@ function OpeningInspector({ opening, wall }: { opening: Opening; wall: Wall }) {
       </Section>
       {glazed && (
         <Section title="Shading">
+          {!!contact?.c.sunk && <p className="muted small">{Math.round(contact.c.sunk * 100)}% of this {isWindow ? 'window' : 'door'} is below the garden and gets its light through a light well.</p>}
           <CheckField
             label="Automatic outside screen"
             hint={summer.autoScreens ? 'Switched on for every window in the Building tab' : 'Lowers itself when the sun would overheat the room'}
@@ -871,6 +891,77 @@ function FloorsSection() {
   )
 }
 
+function BasementSection() {
+  const house = useStore((s) => s.house)
+  const level = house.levels.find((l) => l.basement)
+  const update = useStore((s) => s.updateLevel)
+  const updateBuilding = useStore((s) => s.updateBuilding)
+  const sim = useSimulation()
+  if (!level) return null
+  const depth = basementDepth(level)
+  const floor = soilContacts(house, sim.zones.rooms).find((g) => g.element === 'floor')
+  const rooms = sim.zones.rooms.filter((r) => r.levelId === level.id)
+  return (
+    <Section title="Basement">
+      <NumberField
+        label="Depth below ground"
+        value={depth}
+        step={0.1}
+        min={MIN_BASEMENT_DEPTH}
+        max={level.height}
+        unit="m"
+        hint="From the garden down to the basement floor. Less than the floor height leaves the top of the basement above the ground"
+        onChange={(v) => update(level.id, { depth: v })}
+      />
+      <NumberField
+        label="Floor U-value"
+        value={basementFloorU(house, level)}
+        step={0.05}
+        min={0.05}
+        max={5}
+        unit="W/m²K"
+        hint="The floor itself, without the soil. Bare concrete is about 3, with 10 cm of insulation about 0.3"
+        onChange={(floorU) => update(level.id, { floorU })}
+      />
+      <NumberField
+        label="Ceiling U-value"
+        value={floorBelowU(house, level)}
+        step={0.05}
+        min={0.1}
+        max={5}
+        unit="W/m²K"
+        hint="Between the basement and the rooms above. Matters most when the basement is not heated"
+        onChange={(ceilingU) => update(level.id, { ceilingU })}
+      />
+      <Advanced>
+        <SelectField
+          label="Soil"
+          value={house.building.soil}
+          options={(Object.keys(SOILS) as SoilType[]).map((k) => ({ value: k, label: SOILS[k].label }))}
+          onChange={(soil) => updateBuilding({ soil })}
+        />
+      </Advanced>
+      <dl className="kv">
+        {floor && (
+          <>
+            <dt>Floor with the soil</dt>
+            <dd>{floor.uValue.toFixed(2)} W/m²K</dd>
+          </>
+        )}
+        {rooms
+          .filter((r) => !r.heated)
+          .map((r) => (
+            <Fragment key={r.key}>
+              <dt>{r.name} settles at</dt>
+              <dd>{sim.designTemps[r.index].toFixed(1)} °C</dd>
+            </Fragment>
+          ))}
+      </dl>
+      <p className="muted small">To heat it, select the room and change its use. For a side that opens onto a lower garden, set that wall's other side to <em>Outside</em>.</p>
+    </Section>
+  )
+}
+
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 
 function SiteSection() {
@@ -977,7 +1068,7 @@ function VentilationSection() {
       )}
       <dl className="kv">
         <dt>Airflow</dt>
-        <dd>{Math.round((b.infiltration + v.rate) * volume)} m³/h</dd>
+        <dd>{Math.round(sim.zones.rooms.reduce((a, r) => a + (b.infiltration * r.leak + v.rate) * r.volume, 0))} m³/h</dd>
         <dt>Air heat loss at {s.outsideMean} °C</dt>
         <dd>{fmtW(t.infiltration + t.ventilation)}</dd>
         {t.recovered > 0.5 && (
@@ -1014,7 +1105,8 @@ const BOUNDARY_OPTIONS = {
 function BoundariesSection() {
   const b = useStore((s) => s.house.building)
   const update = useStore((s) => s.updateBuilding)
-  const party = useStore((s) => s.house.walls.filter((w) => w.exposure !== 'outside').length)
+  const party = useStore((s) => s.house.walls.filter((w) => w.exposure === 'neighbour' || w.exposure === 'unheated').length)
+  const basement = useStore((s) => s.house.levels.some((l) => l.basement))
   const apartment = b.floorBoundary === 'neighbour' && b.roofBoundary === 'neighbour'
   return (
     <Section
@@ -1038,7 +1130,7 @@ function BoundariesSection() {
       }
     >
       <SelectField
-        label="Below lowest floor"
+        label={basement ? 'Below ground floor' : 'Below lowest floor'}
         value={b.floorBoundary}
         options={[...BOUNDARY_OPTIONS.floor]}
         onChange={(floorBoundary) => update({ floorBoundary })}

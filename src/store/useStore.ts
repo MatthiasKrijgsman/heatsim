@@ -28,7 +28,7 @@ import { GROUPABLE, duplicateGroup, removeObjects } from '../model/edit'
 import { detectZones } from '../sim/zones'
 import type { Fix } from '../sim/simulate'
 import { applyFix } from '../sim/sizing'
-import { clampOpeningOffset, eq, uid } from '../model/geometry'
+import { MIN_BASEMENT_DEPTH, basementDepth, clampOpeningOffset, eq, uid } from '../model/geometry'
 import { fitRoof, sectionOverLevel } from '../model/roof'
 
 export type Tool =
@@ -44,7 +44,7 @@ export type Dialog = 'start' | 'decide' | 'report' | null
 
 const STORAGE_KEY = 'heatsim.house.v1'
 /** Version written by normalize(); saves and exports up to this version can be opened. */
-export const HOUSE_VERSION = 6
+export const HOUSE_VERSION = 7
 const HISTORY_LIMIT = 100
 
 interface State {
@@ -200,6 +200,7 @@ type AnyHouse = Omit<Partial<House>, 'building'> & {
  * v1: single storey, no openings. v2: one air-change rate, no sun/site, no window g-values.
  * v3: no boundaries (party walls), roof shape, window shading or heating schedule.
  * v4: one roof shape for the whole top floor instead of drawn roof sections.
+ * v6: basements were always sunk completely, with every outer wall against soil.
  * v5: no devices, roof windows, dormers, stairs, obstacles, room types or tariffs; radiators and heat sources of fewer kinds.
  */
 export function normalize(input: AnyHouse): House {
@@ -211,6 +212,9 @@ export function normalize(input: AnyHouse): House {
     levels = [ground]
     fallbackLevel = ground.id
   }
+  levels = levels.map((l) => (l.basement ? { ...l, depth: l.depth ?? l.height, floorU: l.floorU ?? input.building?.floorU ?? base.building.floorU } : l))
+  // Up to v6 a basement wall marked as outside still stood in the ground; now it is a wall in the open.
+  const buried = new Set((input.version ?? 1) < 7 ? levels.filter((l) => l.basement).map((l) => l.id) : [])
   const known = new Set(levels.map((l) => l.id))
   const lvl = (id?: string) => (id && known.has(id) ? id : fallbackLevel!)
   const legacy: NonNullable<AnyHouse['building']> = input.building ?? {}
@@ -221,7 +225,7 @@ export function normalize(input: AnyHouse): House {
     building.infiltration = Math.min(0.3, airChanges)
     building.ventilation = { ...base.building.ventilation, type: 'natural', rate: Math.max(0, airChanges - building.infiltration) }
   }
-  const walls = (input.walls ?? []).map((w) => ({ ...w, levelId: lvl(w.levelId), exposure: w.exposure ?? 'outside' }))
+  const walls = (input.walls ?? []).map((w) => ({ ...w, levelId: lvl(w.levelId), exposure: (w.exposure ?? 'outside') === 'outside' && buried.has(lvl(w.levelId)) ? ('ground' as const) : (w.exposure ?? 'outside') }))
   const wallIds = new Set(walls.map((w) => w.id))
   const roofIds = new Set((input.roofs ?? []).filter((r) => known.has(r.levelId)).map((r) => r.id))
   const onRoof = <T extends { roofId: string }>(items: T[] | undefined): T[] => (items ?? []).filter((p) => roofIds.has(p.roofId))
@@ -442,7 +446,8 @@ export const useStore = create<State & Actions>()((set, get) => ({
         .map((w) => {
           const id = uid('w')
           idMap.set(w.id, id)
-          return { ...w, id, levelId: level.id }
+          // Walls in the ground continue as outer walls above it.
+          return { ...w, id, levelId: level.id, ...(top.basement && w.exposure === 'ground' ? { exposure: 'outside' as const } : {}) }
         })
       // Windows come along; doors usually don't line up between storeys.
       const openings = h.openings
@@ -456,7 +461,8 @@ export const useStore = create<State & Actions>()((set, get) => ({
     const h = get().house
     const lowest = h.levels[0]
     if (lowest.basement) return
-    const level: Level = { ...makeLevel('Basement', 2.4), basement: true }
+    // The ground floor keeps its insulation, which now lies between it and the basement.
+    const level: Level = { ...makeLevel('Basement', 2.4), basement: true, depth: 2.4, floorU: h.building.floorU, ceilingU: h.building.floorU }
     const outline = mainOutline(h, lowest.id)
     get().commit((h) => ({
       ...h,
@@ -493,7 +499,17 @@ export const useStore = create<State & Actions>()((set, get) => ({
     if (fix.kind === 'select') return get().select(fix.target)
     get().commit((h) => applyFix(h, fix))
   },
-  updateLevel: (id, patch) => get().commit((h) => ({ ...h, levels: h.levels.map((l) => (l.id === id ? { ...l, ...patch } : l)) })),
+  updateLevel: (id, patch) =>
+    get().commit((h) => ({
+      ...h,
+      levels: h.levels.map((l) => {
+        if (l.id !== id) return l
+        const next = { ...l, ...patch }
+        // A new height keeps as much of a basement above the ground as there was.
+        if (l.basement && patch.height !== undefined && patch.depth === undefined) next.depth = Math.max(MIN_BASEMENT_DEPTH, patch.height - (l.height - basementDepth(l)))
+        return next
+      }),
+    })),
   deleteLevel: (id) => {
     const h0 = get().house
     if (h0.levels.length <= 1) return
@@ -523,7 +539,12 @@ export const useStore = create<State & Actions>()((set, get) => ({
     const levels = get().house.levels
     if (!levels.some((l) => l.id === get().activeLevelId)) set({ activeLevelId: levels[levels.length - 1].id, selection: null })
   },
-  addWalls: (walls) => get().commit((h) => ({ ...h, walls: [...h.walls, ...walls] })),
+  addWalls: (walls) =>
+    get().commit((h) => {
+      // What is drawn in a basement stands in the ground, until set otherwise.
+      const basements = new Set(h.levels.filter((l) => l.basement).map((l) => l.id))
+      return { ...h, walls: [...h.walls, ...walls.map((w) => (basements.has(w.levelId) && w.exposure === 'outside' && !w.open ? { ...w, exposure: 'ground' as const } : w))] }
+    }),
   updateWall: (id, patch) => get().commit((h) => ({ ...h, walls: h.walls.map((w) => (w.id === id ? { ...w, ...patch } : w)) })),
   updateWalls: (levelId, patch) =>
     get().commit((h) => ({ ...h, walls: h.walls.map((w) => (w.levelId === levelId ? { ...w, ...patch } : w)) })),

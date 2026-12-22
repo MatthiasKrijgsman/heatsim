@@ -1,6 +1,6 @@
 import type { WeatherData } from '../model/types'
 import type { Climate } from './climate'
-import { monthlyAt } from './climate'
+import { SHALLOW_SWING, SOIL_LAG, monthlyAt } from './climate'
 import { sunPosition } from './solar'
 
 /**
@@ -227,9 +227,11 @@ export function weatherClimate(w: WeatherData, startHour = 0): Climate {
       const a = w.temp[wrap(i)]
       return a + (w.temp[wrap(i + 1)] - a) * f
     },
+    yearMean: annualMean,
+    season: (h) => monthlyAt(summary.monthly, wrap(Math.floor(h + startHour)) / 24 - SOIL_LAG),
     ground: (h) => {
       const doy = wrap(Math.floor(h + startHour)) / 24
-      return ground ? monthlyAt(ground, doy) : annualMean + 0.45 * (monthlyAt(summary.monthly, doy - 45) - annualMean)
+      return ground ? monthlyAt(ground, doy) : annualMean + SHALLOW_SWING * (monthlyAt(summary.monthly, doy - 45) - annualMean)
     },
     sun: (h) => {
       const x = h + startHour

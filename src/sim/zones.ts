@@ -1,7 +1,8 @@
 import type { Boundary, House, Opening, RoomType, RoomVentilation, UnderfloorSettings, Vec2 } from '../model/types'
 import { OPEN_DIVISION_U, ROOM_TYPES } from '../model/defaults'
-import { distToSegmentSq, leftNormal, openingSpan, pointOnWall, wallLength } from '../model/geometry'
+import { basementDepth, distToSegmentSq, leftNormal, openingSpan, pointOnWall, wallLength } from '../model/geometry'
 import { roofShapes } from '../model/roof'
+import { floorBelowU } from './ground'
 import { dormerGeometry, faceOutward, facePoint, roofGeometry } from '../model/roofGeometry'
 
 /**
@@ -39,6 +40,10 @@ export interface Contact {
   boundary: Boundary
   /** the wall this surface belongs to */
   wallId: string
+  /** walls: metres of wall along the floor (a half-sunken wall counts it on its part in the soil) */
+  length?: number
+  /** windows and doors: share below garden level, looking into a light well */
+  sunk?: number
   /** glass: solar energy transmittance and plan-space direction the glass faces (towards outside) */
   gValue?: number
   outward?: Vec2
@@ -116,6 +121,8 @@ export interface Room {
   roofGlass: RoofGlass[]
   /** roof surface replaced by windows and dormers, m² */
   roofCut: number
+  /** share of the house's draughts that gets in: none through walls in the ground */
+  leak: number
   /** walls and roof of dormers, W/K */
   dormerUA: number
 }
@@ -305,6 +312,7 @@ export function detectZones(house: House): ZoneModel {
         glassRoof: false,
         roofGlass: [],
         roofCut: 0,
+        leak: 1,
         dormerUA: 0,
       })
     }
@@ -354,13 +362,14 @@ export function detectZones(house: House): ZoneModel {
     openingsByWall.set(o.wallId, list)
   }
   const heights = new Map(levels.map((l) => [l.id, l.height]))
-  const basements = new Set(levels.filter((l) => l.basement).map((l) => l.id))
-  const boundaryOf = (w: { levelId: string; exposure: Boundary }): Boundary => (w.exposure === 'outside' && basements.has(w.levelId) ? 'ground' : w.exposure)
+  // A wall against soil is covered up to garden level; what sticks out above it faces outside air.
+  const soilHeights = new Map(levels.map((l) => [l.id, l.basement ? basementDepth(l) : l.height]))
 
   for (const w of walls) {
     const L = wallLength(w)
     const h = heights.get(w.levelId)
     if (L < 1e-6 || h === undefined) continue
+    const soilH = w.exposure === 'ground' ? soilHeights.get(w.levelId)! : 0
     const n = leftNormal(w.a, w.b)
     const probe = Math.max(w.thickness / 2, cell * 0.75) + cell * 1.5
     const sides = (p: Vec2): [number, number] => [
@@ -376,10 +385,14 @@ export function detectZones(house: House): ZoneModel {
       const area = dl * h
       if (za === OUTSIDE || zb === OUTSIDE) {
         const room = (za === OUTSIDE ? zb : za) - 1
-        const key = `${room}|${w.id}`
-        const c = ext.get(key) ?? { room, id: w.id, wallId: w.id, kind: 'wall' as const, area: 0, uValue: w.open ? 6 : w.uValue, boundary: boundaryOf(w) }
-        c.area += area
-        ext.set(key, c)
+        const put = (key: string, boundary: Boundary, height: number, length: number) => {
+          const c = ext.get(key) ?? { room, id: w.id, wallId: w.id, kind: 'wall' as const, area: 0, length: 0, uValue: w.open ? 6 : w.uValue, boundary }
+          c.area += dl * height
+          c.length! += length
+          ext.set(key, c)
+        }
+        put(`${room}|${w.id}`, w.exposure, soilH || h, dl)
+        if (soilH && h - soilH > 0.01) put(`${room}|${w.id}|above`, 'outside', h - soilH, 0)
       } else link(za - 1, zb - 1, area, area * (w.open ? OPEN_DIVISION_U : w.uValue), false)
     }
 
@@ -393,8 +406,13 @@ export function detectZones(house: House): ZoneModel {
       if (area <= 0) continue
       if (za === OUTSIDE || zb === OUTSIDE) {
         const room = (za === OUTSIDE ? zb : za) - 1
-        const wallContact = ext.get(`${room}|${w.id}`)
-        if (wallContact) wallContact.area = Math.max(0, wallContact.area - area)
+        const sunk = soilH ? Math.max(0, Math.min(o.sill + oh, soilH) - o.sill) / oh : 0
+        const cut = (key: string, a: number) => {
+          const c = ext.get(key)
+          if (c) c.area = Math.max(0, c.area - a)
+        }
+        cut(`${room}|${w.id}`, soilH ? area * sunk : area)
+        if (soilH) cut(`${room}|${w.id}|above`, area * (1 - sunk))
         const outward = za === OUTSIDE ? n : { x: -n.x, y: -n.y }
         ext.set(`${room}|${o.id}`, {
           room,
@@ -405,12 +423,20 @@ export function detectZones(house: House): ZoneModel {
           uValue: o.uValue,
           gValue: o.gValue,
           outward,
-          boundary: boundaryOf(w),
+          // Glass needs daylight, so below garden level it opens into a light well.
+          boundary: soilH ? 'outside' : w.exposure,
+          sunk,
         })
       } else link(za - 1, zb - 1, 0, area * (o.uValue - w.uValue), false)
     }
   }
   for (const { room, ...c } of ext.values()) rooms[room].exterior.push(c)
+  for (const r of rooms) {
+    if (!levels[r.levelIndex].basement) continue
+    const face = (soil: boolean) => r.exterior.reduce((a, c) => a + ((c.boundary === 'ground') === soil ? c.area : 0), 0)
+    const air = face(false)
+    r.leak = air > 0 ? air / (air + face(true)) : 0
+  }
 
   // Vertical contacts between stacked levels; roof-exposed cells are matched to the roof section above them.
   const cellArea = cell * cell
@@ -435,7 +461,7 @@ export function detectZones(house: House): ZoneModel {
         if (levels[li - 1].basement) room.groundArea += cellArea
         else room.exposedFloorArea += cellArea
       }
-      else if (below[k] >= 1) link(z - 1, below[k] - 1, cellArea, cellArea * house.building.interFloorU, true)
+      else if (below[k] >= 1) link(z - 1, below[k] - 1, cellArea, cellArea * floorBelowU(house, levels[li - 1]), true)
       if (!above || above[k] === OUTSIDE || above[k] === VOID) {
         room.roofArea += cellArea
         if (levelShapes.length) {

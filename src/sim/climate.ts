@@ -1,24 +1,43 @@
 import type { SimulationSettings } from '../model/types'
 import { outsideTemperature } from './physics'
 import { startDayOfYear, sunPosition, type SunState } from './solar'
-import { weatherClimate } from './weather'
+import { summarizeWeather, weatherClimate } from './weather'
 
 /** Weather the thermal network is driven by, as functions of hours since the run started. */
 export interface Climate {
   outside(hour: number): number
+  /** soil just under a ground floor */
   ground(hour: number): number
+  /** mean outside temperature over the year, which deep soil settles at */
+  yearMean: number
+  /** outside temperature averaged over the weeks before, which moves the soil around a basement */
+  season(hour: number): number
   sun(hour: number): SunState
   /** day of the year (0 = 1 January), for leaves on trees and dated prices */
   day(hour: number): number
 }
 
 /** The short run: one repeating design day from the Climate tab settings, or a stretch of the loaded weather. */
+/** Shallow ground follows this share of the outside summer-winter swing. */
+export const SHALLOW_SWING = 0.45
+/** Soil around a building runs this far behind the weather, days (EN ISO 13370). */
+export const SOIL_LAG = 30
+
+/** Soil in the short run: the chosen climate's yearly mean, with the season implied by the ground temperature setting. */
+export function scenarioSoil(s: SimulationSettings): { yearMean: number; season: number } {
+  const yearMean = s.climateSource === 'weather' && s.weather ? summarizeWeather(s.weather).mean : climateProfile(s.climateProfile).temp.reduce((a, b) => a + b, 0) / 12 + s.climateOffset
+  return { yearMean, season: yearMean + (s.groundTemp - yearMean) / SHALLOW_SWING }
+}
+
 export function scenarioClimate(s: SimulationSettings): Climate {
   if (s.scenarioWeather && s.weather) return weatherClimate(s.weather, Math.max(0, Math.min(364, Math.round(s.scenarioStartDay))) * 24)
   const doy0 = startDayOfYear(s.month)
+  const soil = scenarioSoil(s)
   return {
     outside: (h) => outsideTemperature(s.outsideMean, s.outsideSwing, h),
     ground: () => s.groundTemp,
+    yearMean: soil.yearMean,
+    season: () => soil.season,
     day: (h) => (doy0 - 1 + Math.floor(h / 24)) % 365,
     sun: (h) => sunPosition(s.latitude, doy0 + Math.floor(h / 24), ((h % 24) + 24) % 24, s.cloudCover),
   }
@@ -159,7 +178,9 @@ export function annualClimate(s: SimulationSettings): Climate {
       return meanAt(h) - swing[d] * Math.cos((2 * Math.PI * (h - 4)) / 24)
     },
     // Shallow ground lags the air by ~6 weeks with a damped amplitude.
-    ground: (h) => annualMean + 0.45 * (monthlyAt(p.temp, dayOf(h) - 45) + s.climateOffset - annualMean),
+    ground: (h) => annualMean + SHALLOW_SWING * (monthlyAt(p.temp, dayOf(h) - 45) + s.climateOffset - annualMean),
+    yearMean: annualMean,
+    season: (h) => monthlyAt(p.temp, dayOf(h) - SOIL_LAG) + s.climateOffset,
     day: dayOf,
     sun: (h) => {
       const d = dayOf(h)
@@ -178,7 +199,7 @@ export function typicalMonth(id: string, month: number, offset: number) {
     outsideMean: Math.round((p.temp[m] + offset) * 10) / 10,
     outsideSwing: Math.round(p.swing[m] * 10) / 10,
     cloudCover: p.cloud[m],
-    groundTemp: Math.round((annualMean + 0.45 * (monthlyAt(p.temp, doy - 45) + offset - annualMean)) * 10) / 10,
+    groundTemp: Math.round((annualMean + SHALLOW_SWING * (monthlyAt(p.temp, doy - 45) + offset - annualMean)) * 10) / 10,
     latitude: p.latitude,
   }
 }

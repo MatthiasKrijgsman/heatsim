@@ -8,6 +8,7 @@ import type {
   OpeningKind,
   Radiator,
   SimulationSettings,
+  SoilType,
   FloorCovering,
   UnderfloorSettings,
   PvArray,
@@ -49,6 +50,7 @@ export const DEFAULT_BUILDING: BuildingSettings = {
   interFloorU: 1.5,
   floorBoundary: 'ground',
   roofBoundary: 'outside',
+  soil: 'sand',
   roof: { type: 'flat', pitch: 35, ridge: 'auto', eaves: 0.3, insulation: 'slope' },
   infiltration: 0.3,
   ventilation: { type: 'natural', rate: 0.4, heatRecovery: 0.85, specificFanPower: 0.15 },
@@ -287,6 +289,13 @@ export const ROOM_TYPES: Record<RoomType, RoomTypeInfo> = {
   conservatory: { label: 'Conservatory', heated: false, gains: 0.2 },
 }
 
+/** EN ISO 13370: conductivity W/(m·K), heat capacity J/(m³·K), and how deep the yearly temperature wave reaches, m. */
+export const SOILS: Record<SoilType, { label: string; lambda: number; capacity: number; penetration: number }> = {
+  clay: { label: 'Clay or silt', lambda: 1.5, capacity: 3e6, penetration: 2.2 },
+  sand: { label: 'Sand or gravel', lambda: 2, capacity: 2e6, penetration: 3.2 },
+  rock: { label: 'Rock', lambda: 3.5, capacity: 2e6, penetration: 4.2 },
+}
+
 /** Thermal conductivity of common building materials, W/(m·K). */
 export const MATERIALS: Record<string, { label: string; lambda: number; thickness: number; color: string }> = {
   brick: { label: 'Brick', lambda: 0.8, thickness: 0.1, color: '#c98263' },
@@ -373,7 +382,7 @@ export function sampleHouse(): House {
   ]
   const mainRoof = sectionOverLevel({ walls }, first.id, building.roof)!
   return {
-    version: 6,
+    version: 7,
     name: 'Sample house',
     levels: [ground, first],
     walls,
@@ -405,7 +414,7 @@ export function sampleHouse(): House {
 
 export function emptyHouse(): House {
   return {
-    version: 6,
+    version: 7,
     name: 'Untitled house',
     levels: [makeLevel('Ground floor')],
     walls: [],
