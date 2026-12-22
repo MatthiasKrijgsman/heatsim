@@ -81,7 +81,7 @@ export function AnnualBar() {
         ) : status === 'error' ? (
           <span className="text-warn">Simulation failed</span>
         ) : result ? (
-          <span>{useWeather && weather?.year ? weather.year : '1 Jan – 31 Dec'} · {result.ms < 1000 ? `${Math.round(result.ms)} ms` : `${(result.ms / 1000).toFixed(1)} s`}</span>
+          <span>{useWeather && weather?.year ? weather.year : '1 January to 31 December'}</span>
         ) : null}
       </div>
     </>
@@ -130,9 +130,9 @@ function AnnualResults({ r }: { r: AnnualResult }) {
           {gas > 0.5 && <Kpi label="Gas" value={fmtM3(gasM3(gas, s))} tip={list([['Heating', gasM3(t.heatGas, s)], ['Hot water', gasM3(t.dhwGas, s)]], fmtM3)} />}
           {network > 0.5 && <Kpi label="Network heat" value={`${(network / 277.78).toFixed(1)} GJ`} tip={list([['Heating', t.heatDistrict], ['Hot water', t.dhwDistrict]], kwh)} />}
           <Kpi
-            label="Electricity bought"
+            label="Electricity"
             value={kwh(t.gridImport)}
-            tip={`${list([['Heating', t.heatElec], ['Hot water', t.dhwElec], ['Cooling', t.coolElec], ['Fans', t.fans], ['Car', t.ev], ['Household', t.household], ['− Own solar power', t.pvHousehold + t.pvHeating]], kwh)}\nHighest hour ${fmtW(t.peakGrid)}`}
+            tip={`Bought from the grid\n${list([['Heating', t.heatElec], ['Hot water', t.dhwElec], ['Cooling', t.coolElec], ['Fans', t.fans], ['Car', t.ev], ['Household', t.household], ['− Own solar power', t.pvHousehold + t.pvHeating]], kwh)}\nHighest hour ${fmtW(t.peakGrid)}`}
           />
           <Kpi label="CO₂" value={t.co2 >= 1000 ? `${(t.co2 / 1000).toFixed(2)} t` : `${Math.round(t.co2)} kg`} tip="From heating, hot water, cooling and fans" />
         </KpiGroup>

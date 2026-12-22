@@ -5,7 +5,7 @@ import { fmtM3, gasM3 } from '../model/gas'
 import { boilerEfficiency, flowTemperature, heatPumpCOP } from '../sim/physics'
 import { useStore } from '../store/useStore'
 import { useSimulation, useTimeIndex } from '../store/useSimulation'
-import { Advanced, CheckField, NumberField, Section, Segmented, SelectField } from './controls'
+import { Fold, CheckField, NumberField, Section, Segmented, SelectField } from './controls'
 import { fmtW } from './format'
 import { InspectorHeader } from './InspectorHeader'
 
@@ -130,8 +130,8 @@ export function HeatSourceInspector({ src }: { src: HeatSource }) {
           )}
         </dl>
       </Section>
-      <Section title="Fine-tuning">
-        <Advanced>
+      <Fold title="Fine-tuning" hint="Efficiency, water flow">
+        <Section title="Details">
           {src.flowControl === 'weather' && (
             <NumberField label="Coldest day" value={src.designOutsideTemp} step={1} min={-30} max={10} unit="°C" hint="Outside temperature at which the water reaches its highest temperature" onChange={(v) => patch({ designOutsideTemp: v })} />
           )}
@@ -159,8 +159,8 @@ export function HeatSourceInspector({ src }: { src: HeatSource }) {
               onChange={(v) => patch({ boilerEfficiency: v / 100 })}
             />
           )}
-        </Advanced>
-      </Section>
+        </Section>
+      </Fold>
     </>
   )
 }

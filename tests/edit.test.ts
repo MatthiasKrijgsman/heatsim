@@ -6,6 +6,7 @@ import { ERAS, STARTER_SHAPES, starterHouse, type StarterShape } from '../src/mo
 import { runAnnual } from '../src/sim/annual'
 import { simulate } from '../src/sim/simulate'
 import { applyFix, sizeHeating } from '../src/sim/sizing'
+import { availableUpgrades } from '../src/sim/upgrades'
 import { detectZones } from '../src/sim/zones'
 import { normalize, useStore } from '../src/store/useStore'
 
@@ -38,6 +39,19 @@ describe('starter houses', () => {
     expect(gas[0]).toBeLessThan(3000)
     expect(gas[3]).toBeGreaterThan(400)
     expect(gas[3]).toBeLessThan(1200)
+  })
+})
+
+describe('upgrade advice', () => {
+  it('a heat pump saves money without leaving the rooms much colder', () => {
+    const h = sizeHeating(starterHouse({ shape: 'terraced', era: '1975', width: 5.4, depth: 9 }))
+    const base = runAnnual(h)!.totals
+    for (const id of ['hybrid', 'heatpump']) {
+      const t = runAnnual(availableUpgrades(h).find((u) => u.id === id)!.apply(h))!.totals
+      expect(t.bill).toBeLessThan(base.bill)
+      expect(t.underheated - base.underheated).toBeLessThan(400)
+      expect(t.heat).toBeGreaterThan(base.heat * 0.9)
+    }
   })
 })
 

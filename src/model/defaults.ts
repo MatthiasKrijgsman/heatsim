@@ -245,7 +245,7 @@ export function makeDevice(kind: DeviceKind, levelId: string, position: Vec2): D
 export const DEVICE_LABELS: Record<DeviceKind, string> = { airco: 'Air conditioner', stove: 'Stove', tank: 'Hot water', charger: 'Car charger' }
 
 export function makeRoofWindow(roofId: string, face: number, u: number, v: number): RoofWindow {
-  return { id: uid('y'), roofId, face, u, v, width: 0.94, height: 1.4, uValue: 1.3, gValue: 0.5, shading: 0 }
+  return { id: uid('y'), roofId, face, u, v, width: 0.94, height: 1.4, uValue: 1.3, gValue: 0.6, shading: 0 }
 }
 
 export function makeDormer(roofId: string, face: number, u: number, v: number): Dormer {

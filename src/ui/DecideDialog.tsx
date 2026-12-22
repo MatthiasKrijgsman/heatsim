@@ -211,6 +211,7 @@ function Upgrades() {
                 {u.detail}
                 {t && base && base.overheat - t.overheat > 20 ? ` · ${Math.round(base.overheat - t.overheat)} h less too warm` : ''}
                 {t && base && base.underheated - t.underheated > 100 ? ` · ${Math.round(base.underheated - t.underheated)} h less too cold` : ''}
+                {t && base && t.underheated - base.underheated > 100 ? <span className="text-warn">{` · ${Math.round(t.underheated - base.underheated)} h more too cold`}</span> : null}
               </small>
             </span>
             <span className={`num ${saves !== null && saves > 0 ? 'is-good' : ''}`}>{saves === null ? job.running ? <Loader2 size={12} className="spin" /> : '—' : euro(saves)}</span>

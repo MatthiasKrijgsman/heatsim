@@ -6,12 +6,12 @@ import { IconButton, NameInput, Segmented } from './controls'
 import { AddButton } from './AddMenu'
 
 /** The tools used all the time. Everything else is in the Add menu (addItems.tsx). */
-export const TOOLS: { id: Tool; label: string; key: string; icon: React.ReactNode }[] = [
-  { id: 'select', label: 'Select & move', key: 'V', icon: <MousePointer2 size={17} /> },
-  { id: 'wall', label: 'Draw walls', key: 'W', icon: <PenLine size={17} /> },
-  { id: 'room', label: 'Draw room', key: 'R', icon: <Square size={17} /> },
-  { id: 'window', label: 'Place window', key: 'N', icon: <AppWindow size={17} /> },
-  { id: 'door', label: 'Place door', key: 'D', icon: <DoorOpen size={17} /> },
+export const TOOLS: { id: Tool; label: string; caption: string; key: string; icon: React.ReactNode }[] = [
+  { id: 'select', label: 'Select & move', caption: 'Select', key: 'V', icon: <MousePointer2 size={17} /> },
+  { id: 'wall', label: 'Draw walls', caption: 'Wall', key: 'W', icon: <PenLine size={17} /> },
+  { id: 'room', label: 'Draw room', caption: 'Room', key: 'R', icon: <Square size={17} /> },
+  { id: 'window', label: 'Place window', caption: 'Window', key: 'N', icon: <AppWindow size={17} /> },
+  { id: 'door', label: 'Place door', caption: 'Door', key: 'D', icon: <DoorOpen size={17} /> },
 ]
 
 export function TopBar() {
@@ -108,7 +108,7 @@ export function Toolbar() {
   return (
     <nav className="toolbar" aria-label="Tools">
       {TOOLS.map((t) => (
-        <IconButton key={t.id} icon={t.icon} label={t.label} shortcut={t.key} active={tool === t.id && !variant} onClick={() => setTool(t.id)} variant="tool" />
+        <IconButton key={t.id} icon={t.icon} label={t.label} caption={t.caption} shortcut={t.key} active={tool === t.id && !variant} onClick={() => setTool(t.id)} variant="tool" />
       ))}
       <div className="toolbar__sep" />
       <AddButton />

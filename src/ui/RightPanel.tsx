@@ -13,7 +13,7 @@ import { useAnnualStore } from '../store/useAnnual'
 import type { Opening, PvArray, Radiator, RadiatorKind, RoofEndKey, RoomTag, RoofSection as RoofSectionModel, UnderfloorSettings, VentilationType, Wall } from '../model/types'
 import { exteriorWallU, type Room } from '../sim/zones'
 import { flowTemperature, radiatorOutput } from '../sim/physics'
-import { Advanced, CheckField, NameInput, NumberField, Section, SelectField, Segmented } from './controls'
+import { Advanced, CheckField, Fold, NameInput, NumberField, Section, SelectField, Segmented } from './controls'
 import { InspectorHeader } from './InspectorHeader'
 import { DormerIcon, RoofIcon } from './icons'
 import { EnergyTab } from './EnergyTab'
@@ -571,8 +571,9 @@ function BuildingTab() {
   return (
     <>
       <FloorsSection />
-      <BoundariesSection />
+      <UnderlaySection />
       <RoofSection />
+      <BoundariesSection />
       <Section title="Insulation">
         <NumberField label="Roof U-value" value={b.roofU} step={0.01} min={0.05} max={5} unit="W/m²K" onChange={(v) => update({ roofU: v })} />
         <NumberField
@@ -598,36 +599,37 @@ function BuildingTab() {
       </Section>
       <VentilationSection />
       <SummerSection />
-      <UnderlaySection />
-      <WholeHouseSection />
-      <Section title="Thermal behaviour">
-        <SelectField
-          label="Thermal mass"
-          value={THERMAL_MASS_PRESETS.some((p) => p.value === b.thermalMass) ? b.thermalMass : -1}
-          options={[...THERMAL_MASS_PRESETS.map((p) => ({ value: p.value, label: `${p.label} · ${p.value} kJ/m²K` })), { value: -1, label: 'Custom' }]}
-          onChange={(v) => v > 0 && update({ thermalMass: v })}
-        />
-        <NumberField label="Heat capacity" value={b.thermalMass} step={5} min={20} max={600} unit="kJ/m²K" onChange={(v) => update({ thermalMass: v })} />
-        <NumberField label="Internal gains" value={b.internalGains} step={0.5} min={0} max={30} unit="W/m²" onChange={(v) => update({ internalGains: v })} />
-      </Section>
-      <Section title="New walls">
-        <SelectField
-          label="Preset"
-          value={preset}
-          options={[{ value: -1, label: 'Custom' }, ...WALL_PRESETS.map((p, i) => ({ value: i, label: p.label }))]}
-          onChange={(i) => i >= 0 && update({ newWallU: WALL_PRESETS[i].uValue, newWallThickness: WALL_PRESETS[i].thickness })}
-        />
-        <NumberField label="Thickness" value={b.newWallThickness} step={0.01} min={0.05} max={1} unit="m" onChange={(v) => update({ newWallThickness: v })} />
-        <NumberField label="U-value" value={b.newWallU} step={0.01} min={0.05} max={6} unit="W/m²K" onChange={(v) => update({ newWallU: v })} />
-      </Section>
-      <Section title="Summary">
-        <dl className="kv">
-          <dt>Heated floor area</dt>
-          <dd>{sim.zones.rooms.reduce((a, r) => a + r.area, 0).toFixed(1)} m²</dd>
-          <dt>Heat loss coefficient</dt>
-          <dd>{sim.hlc.toFixed(0)} W/K</dd>
-        </dl>
-      </Section>
+      <Fold title="More" hint="Turn the house, heat storage, new walls">
+        <WholeHouseSection />
+        <Section title="Thermal behaviour">
+          <SelectField
+            label="Thermal mass"
+            value={THERMAL_MASS_PRESETS.some((p) => p.value === b.thermalMass) ? b.thermalMass : -1}
+            options={[...THERMAL_MASS_PRESETS.map((p) => ({ value: p.value, label: `${p.label} · ${p.value} kJ/m²K` })), { value: -1, label: 'Custom' }]}
+            onChange={(v) => v > 0 && update({ thermalMass: v })}
+          />
+          <NumberField label="Heat capacity" value={b.thermalMass} step={5} min={20} max={600} unit="kJ/m²K" onChange={(v) => update({ thermalMass: v })} />
+          <NumberField label="Internal gains" value={b.internalGains} step={0.5} min={0} max={30} unit="W/m²" onChange={(v) => update({ internalGains: v })} />
+        </Section>
+        <Section title="New walls">
+          <SelectField
+            label="Preset"
+            value={preset}
+            options={[{ value: -1, label: 'Custom' }, ...WALL_PRESETS.map((p, i) => ({ value: i, label: p.label }))]}
+            onChange={(i) => i >= 0 && update({ newWallU: WALL_PRESETS[i].uValue, newWallThickness: WALL_PRESETS[i].thickness })}
+          />
+          <NumberField label="Thickness" value={b.newWallThickness} step={0.01} min={0.05} max={1} unit="m" onChange={(v) => update({ newWallThickness: v })} />
+          <NumberField label="U-value" value={b.newWallU} step={0.01} min={0.05} max={6} unit="W/m²K" onChange={(v) => update({ newWallU: v })} />
+        </Section>
+        <Section title="Summary">
+          <dl className="kv">
+            <dt>Heated floor area</dt>
+            <dd>{sim.zones.rooms.reduce((a, r) => a + r.area, 0).toFixed(1)} m²</dd>
+            <dt>Heat loss coefficient</dt>
+            <dd>{sim.hlc.toFixed(0)} W/K</dd>
+          </dl>
+        </Section>
+      </Fold>
     </>
   )
 }
@@ -637,59 +639,25 @@ function ClimateTab() {
   const update = useStore((st) => st.updateSimulation)
   return (
     <>
-      <Section title="Outside">
-        <NumberField label="Mean temperature" value={s.outsideMean} step={0.5} min={-30} max={25} unit="°C" onChange={(v) => update({ outsideMean: v })} />
-        <NumberField
-          label="Day/night swing"
-          value={s.outsideSwing}
-          step={0.5}
-          min={0}
-          max={15}
-          unit="± K"
-          hint="Coldest around 04:00, warmest around 16:00"
-          onChange={(v) => update({ outsideSwing: v })}
-        />
-        <NumberField label="Ground temperature" value={s.groundTemp} step={0.5} min={-5} max={20} unit="°C" onChange={(v) => update({ groundTemp: v })} />
-      </Section>
-      <SiteSection />
-      <ClimateDataSection />
-      <Section title="Indoor">
-        <NumberField
-          label="Thermostat setpoint"
-          value={s.setpoint}
-          step={0.5}
-          min={10}
-          max={28}
-          unit="°C"
-          hint="Also the starting temperature of every room"
-          onChange={(v) => update({ setpoint: v })}
-        />
+      <Section title="Thermostat">
+        <NumberField label="Temperature" value={s.setpoint} step={0.5} min={10} max={28} unit="°C" hint="For every room without its own temperature" onChange={(v) => update({ setpoint: v })} />
         <ScheduleEditor />
       </Section>
-      <Section title="Neighbours">
-        <NumberField
-          label="Heated neighbours"
-          value={s.neighbourTemp}
-          step={0.5}
-          min={5}
-          max={25}
-          unit="°C"
-          hint="Assumed temperature of neighbouring dwellings behind party walls, floors and ceilings"
-          onChange={(v) => update({ neighbourTemp: v })}
-        />
-        <NumberField
-          label="Unheated spaces"
-          value={s.unheatedTemp}
-          step={0.5}
-          min={-10}
-          max={20}
-          unit="°C"
-          hint="Assumed temperature of unheated stairwells, garages, crawl spaces and lofts"
-          onChange={(v) => update({ unheatedTemp: v })}
-        />
+      <ClimateDataSection />
+      <SiteSection />
+      <Section title={`Weather in the ${s.durationHours} h run`}>
+        <NumberField label="Average outside" value={s.outsideMean} step={0.5} min={-30} max={25} unit="°C" onChange={(v) => update({ outsideMean: v })} />
+        <NumberField label="Day and night differ" value={s.outsideSwing} step={0.5} min={0} max={15} unit="± K" hint="Coldest around 04:00, warmest around 16:00" onChange={(v) => update({ outsideSwing: v })} />
+        <SelectField label="Month" value={s.month} options={MONTHS.map((m, i) => ({ value: i + 1, label: m }))} onChange={(month) => update({ month })} />
+        <NumberField label="Clouds" value={s.cloudCover * 100} step={5} min={0} max={100} unit="%" hint="0 % is a clear sky, 100 % fully overcast (no direct sun)" onChange={(v) => update({ cloudCover: v / 100 })} />
+        <Advanced>
+          <NumberField label="Length of the run" value={s.durationHours} step={6} min={6} max={336} unit="h" onChange={(v) => update({ durationHours: v })} />
+          <NumberField label="Ground temperature" value={s.groundTemp} step={0.5} min={-5} max={20} unit="°C" onChange={(v) => update({ groundTemp: v })} />
+        </Advanced>
       </Section>
-      <Section title="Run">
-        <NumberField label="Duration" value={s.durationHours} step={6} min={6} max={336} unit="h" onChange={(v) => update({ durationHours: v })} />
+      <Section title="Next door">
+        <NumberField label="Heated neighbours" value={s.neighbourTemp} step={0.5} min={5} max={25} unit="°C" hint="Temperature behind party walls, floors and ceilings" onChange={(v) => update({ neighbourTemp: v })} />
+        <NumberField label="Unheated spaces" value={s.unheatedTemp} step={0.5} min={-10} max={20} unit="°C" hint="Temperature of shared stairwells, crawl spaces and lofts" onChange={(v) => update({ unheatedTemp: v })} />
       </Section>
     </>
   )
@@ -768,18 +736,20 @@ function OpeningInspector({ opening, wall }: { opening: Opening; wall: Wall }) {
             patch(p.gValue !== undefined ? { uValue: p.uValue, gValue: p.gValue } : { uValue: p.uValue })
           }}
         />
-        <NumberField label="U-value" value={opening.uValue} step={0.05} min={0.3} max={7} unit="W/m²K" onChange={(v) => patch({ uValue: v })} />
-        {glazed && (
-          <NumberField
-            label="g-value"
-            value={opening.gValue}
-            step={0.05}
-            min={0}
-            max={0.9}
-            hint="Share of the sun's energy hitting the glass that ends up inside (0.5–0.6 for modern double/triple glazing)"
-            onChange={(v) => patch({ gValue: v })}
-          />
-        )}
+        <Advanced label="Exact values">
+          <NumberField label="U-value" value={opening.uValue} step={0.05} min={0.3} max={7} unit="W/m²K" onChange={(v) => patch({ uValue: v })} />
+          {glazed && (
+            <NumberField
+              label="g-value"
+              value={opening.gValue}
+              step={0.05}
+              min={0}
+              max={0.9}
+              hint="Share of the sun's energy hitting the glass that ends up inside (0.5–0.6 for modern double/triple glazing)"
+              onChange={(v) => patch({ gValue: v })}
+            />
+          )}
+        </Advanced>
       </Section>
       {glazed && (
         <Section title="Shading">
@@ -909,18 +879,7 @@ function SiteSection() {
   const s = useStore((st) => st.house.simulation)
   const update = useStore((st) => st.updateSimulation)
   return (
-    <Section title="Sun & site">
-      <SelectField label="Month" value={s.month} options={MONTHS.map((m, i) => ({ value: i + 1, label: m }))} onChange={(month) => update({ month })} />
-      <NumberField
-        label="Cloud cover"
-        value={s.cloudCover * 100}
-        step={5}
-        min={0}
-        max={100}
-        unit="%"
-        hint="0 % is a clear sky, 100 % fully overcast (no direct sun)"
-        onChange={(v) => update({ cloudCover: v / 100 })}
-      />
+    <Section title="Site">
       <NumberField label="Latitude" value={s.latitude} step={1} min={-66} max={66} unit="°N" onChange={(v) => update({ latitude: v })} />
       <NumberField
         label="North direction"
@@ -960,7 +919,7 @@ function VentilationSection() {
   return (
     <Section title="Ventilation">
       <NumberField
-        label="Infiltration"
+        label="Draughts"
         value={b.infiltration}
         step={0.05}
         min={0}
@@ -1359,7 +1318,7 @@ function ScheduleEditor() {
       {sched.enabled && (
         <>
           <HourPainter hours={sched.comfortHours} onChange={(comfortHours) => set({ comfortHours })} />
-          <NumberField label="Lower by" value={sched.setback} step={0.5} min={0} max={10} unit="K" hint="How much lower the thermostat goes in the light hours" onChange={(setback) => set({ setback })} />
+          <NumberField label="Lower by" value={sched.setback} step={0.5} min={0} max={10} unit="°C" hint="How much lower the thermostat goes in the light hours" onChange={(setback) => set({ setback })} />
           <CheckField label="Smart thermostat" hint="Starts early enough to be warm when the warm hours begin" checked={sched.preheat} onChange={(preheat) => set({ preheat })} />
           <p className="muted small">Click or drag across the hours: orange is warm. A room can have its own hours in its settings.</p>
         </>
@@ -1448,7 +1407,7 @@ function ClimateDataSection() {
   const month = MONTHS[Math.max(0, Math.min(11, s.month - 1))]
   const source = s.climateSource === 'weather' && s.weather ? 'weather' : s.climateSource
   return (
-    <Section title="Climate data">
+    <Section title="Climate for the year">
       <Segmented
         size="sm"
         value={source}

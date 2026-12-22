@@ -240,6 +240,7 @@ export function IconButton({
   disabled,
   shortcut,
   variant,
+  caption,
 }: {
   icon: ReactNode
   label: string
@@ -248,6 +249,8 @@ export function IconButton({
   disabled?: boolean
   shortcut?: string
   variant?: 'ghost' | 'tool'
+  /** short name shown under the icon */
+  caption?: string
 }) {
   return (
     <button
@@ -258,6 +261,7 @@ export function IconButton({
       data-tip={shortcut ? `${label}  ${shortcut}` : label}
     >
       {icon}
+      {caption && <small>{caption}</small>}
     </button>
   )
 }
@@ -278,6 +282,19 @@ export function Advanced({ children, label = 'Advanced' }: { children: ReactNode
     <details className="advanced">
       <summary>{label}</summary>
       <div className="advanced__body">{children}</div>
+    </details>
+  )
+}
+
+/** Whole sections of a tab that few people need, folded away at the end. */
+export function Fold({ title, hint, children }: { title: string; hint: string; children: ReactNode }) {
+  return (
+    <details className="fold">
+      <summary>
+        {title}
+        <small>{hint}</small>
+      </summary>
+      {children}
     </details>
   )
 }

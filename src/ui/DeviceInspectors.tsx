@@ -152,6 +152,8 @@ function StoveInspector({ d }: { d: Stove }) {
         <Advanced>
           <NumberField label="Efficiency" value={d.efficiency * 100} step={1} min={30} max={95} unit="%" onChange={(v) => patch({ efficiency: v / 100 })} />
         </Advanced>
+      </Section>
+      <Section title="Result">
         <dl className="kv">
           <dt>Room</dt>
           <dd>{room ?? <span className="text-warn">Not in a room</span>}</dd>
@@ -170,7 +172,7 @@ function StoveInspector({ d }: { d: Stove }) {
 }
 
 const SOURCE_LABEL: Record<HotWaterSource, string> = {
-  main: 'Main heat source + tank',
+  main: 'Main source, tank',
   combi: 'Combi boiler, no tank',
   heatpump: 'Heat pump boiler',
   electric: 'Electric boiler',

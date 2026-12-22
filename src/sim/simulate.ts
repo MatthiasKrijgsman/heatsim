@@ -1279,7 +1279,7 @@ export function simulate(house: House, zones: ZoneModel): SimulationResult {
     const what = r.ufh && r.radiatorIds.length ? 'radiators and underfloor heating' : r.ufh ? 'underfloor heating' : 'heating'
     const stove = net.stoves.some((x) => x.room === i)
     if (capacity === 0 && !stove) {
-      if (!r.radiatorIds.length && !r.ufh)
+      if (!r.radiatorIds.length && !r.ufh && r.type !== 'hall') // halls and landings often go without
         warnings.push({ level: 'info', text: `${r.name} has no heating.`, fix: { kind: 'unheated', room: r.key, label: 'Mark as unheated' } })
     } else if (capacity < l.total * 0.98 && !stove) {
       const factor = Math.max(1, (l.total * 1.05 - l.ufhCapacity) / Math.max(1, l.radiatorCapacity))
@@ -1299,8 +1299,6 @@ export function simulate(house: House, zones: ZoneModel): SimulationResult {
         warnings.push({ level: 'warn', text: `${r.name}: the floor would have to be ${surface.toFixed(1)} °C, above the ${limit} °C comfort limit.` })
     }
   })
-  if (src && net.ufh.length && house.radiators.some((r) => !isElectricRadiator(r)) && flowTemperature(src, house.simulation.outsideMean, house.simulation.setpoint) > src.ufhMaxFlow + 0.5)
-    warnings.push({ level: 'info', text: `Floor loops are mixed down to ${src.ufhMaxFlow} °C while radiators get hotter water.` })
   if (src) {
     const cap = sourceCapacity(src, house.simulation.outsideMean - house.simulation.outsideSwing)
     if (cap < totals.total && !net.aircos.some((a) => a.d.heats))

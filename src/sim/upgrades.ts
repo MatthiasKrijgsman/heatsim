@@ -60,8 +60,9 @@ export function availableUpgrades(h: House): Upgrade[] {
     heatSources: x.heatSources.map((s, i) => {
       if (i) return s
       const next = { ...makeHeatSource(s.levelId, s.position, type), id: s.id, ufhMaxFlow: s.ufhMaxFlow }
-      // Keep the water as warm as the radiators need, within what the new unit can make.
-      return { ...next, flowTemp: Math.min(type === 'hybrid' ? 60 : 55, Math.max(next.flowTemp, s.flowTemp - 15)), capacity: type === 'heatpump' ? 9000 : next.capacity }
+      // Keep the old way of control and water as warm as the unit can make: the saving
+      // should come from the heat pump, not from radiators that leave the rooms colder.
+      return { ...next, flowControl: s.flowControl, designOutsideTemp: s.designOutsideTemp, flowTemp: Math.min(55, s.flowTemp), capacity: type === 'heatpump' ? 9000 : next.capacity }
     }),
     devices: x.devices.map((d) => (type === 'heatpump' && d.kind === 'tank' && d.source === 'combi' ? { ...d, source: 'main' as const } : d)),
   })
