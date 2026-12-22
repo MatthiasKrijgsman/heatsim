@@ -8,6 +8,8 @@ export interface Climate {
   outside(hour: number): number
   ground(hour: number): number
   sun(hour: number): SunState
+  /** day of the year (0 = 1 January), for leaves on trees and dated prices */
+  day(hour: number): number
 }
 
 /** The short run: one repeating design day from the Climate tab settings, or a stretch of the loaded weather. */
@@ -17,6 +19,7 @@ export function scenarioClimate(s: SimulationSettings): Climate {
   return {
     outside: (h) => outsideTemperature(s.outsideMean, s.outsideSwing, h),
     ground: () => s.groundTemp,
+    day: (h) => (doy0 - 1 + Math.floor(h / 24)) % 365,
     sun: (h) => sunPosition(s.latitude, doy0 + Math.floor(h / 24), ((h % 24) + 24) % 24, s.cloudCover),
   }
 }
@@ -157,6 +160,7 @@ export function annualClimate(s: SimulationSettings): Climate {
     },
     // Shallow ground lags the air by ~6 weeks with a damped amplitude.
     ground: (h) => annualMean + 0.45 * (monthlyAt(p.temp, dayOf(h) - 45) + s.climateOffset - annualMean),
+    day: dayOf,
     sun: (h) => {
       const d = dayOf(h)
       return sunPosition(s.latitude, d + 1, ((h % 24) + 24) % 24, cloud[d])

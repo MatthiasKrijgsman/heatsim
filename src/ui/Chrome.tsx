@@ -1,20 +1,17 @@
 import { useRef } from 'react'
-import { AppWindow, SolarPanel, Box, DoorOpen, Download, FilePlus2, Flame, Grid2x2, Heater, Home, MousePointer2, PenLine, Redo2, Square, Undo2, Upload } from 'lucide-react'
+import { AppWindow, Box, DoorOpen, Download, FilePlus2, FileText, Grid2x2, MousePointer2, PenLine, Redo2, Scale, Square, Undo2, Upload } from 'lucide-react'
 import { HOUSE_VERSION, useStore, type Tool } from '../store/useStore'
 import type { House } from '../model/types'
-import { IconButton, Segmented } from './controls'
-import { RoofIcon } from './RightPanel'
+import { IconButton, NameInput, Segmented } from './controls'
+import { AddButton } from './AddMenu'
 
+/** The tools used all the time. Everything else is in the Add menu (addItems.tsx). */
 export const TOOLS: { id: Tool; label: string; key: string; icon: React.ReactNode }[] = [
   { id: 'select', label: 'Select & move', key: 'V', icon: <MousePointer2 size={17} /> },
   { id: 'wall', label: 'Draw walls', key: 'W', icon: <PenLine size={17} /> },
   { id: 'room', label: 'Draw room', key: 'R', icon: <Square size={17} /> },
   { id: 'window', label: 'Place window', key: 'N', icon: <AppWindow size={17} /> },
   { id: 'door', label: 'Place door', key: 'D', icon: <DoorOpen size={17} /> },
-  { id: 'radiator', label: 'Place radiator', key: 'A', icon: <Heater size={17} /> },
-  { id: 'heatSource', label: 'Place heat source', key: 'H', icon: <Flame size={17} /> },
-  { id: 'roof', label: 'Draw roof section', key: 'F', icon: <RoofIcon size={17} /> },
-  { id: 'pv', label: 'Place solar panels', key: 'S', icon: <SolarPanel size={17} /> },
 ]
 
 export function TopBar() {
@@ -26,8 +23,7 @@ export function TopBar() {
   const redo = useStore((s) => s.redo)
   const view = useStore((s) => s.view)
   const setView = useStore((s) => s.setView)
-  const newHouse = useStore((s) => s.newHouse)
-  const loadSample = useStore((s) => s.loadSample)
+  const setDialog = useStore((s) => s.setDialog)
   const loadHouse = useStore((s) => s.loadHouse)
   const fileRef = useRef<HTMLInputElement>(null)
 
@@ -60,7 +56,7 @@ export function TopBar() {
         <span>HeatSim</span>
       </div>
       <div className="topbar__divider" />
-      <input className="topbar__name" value={name} onChange={(e) => rename(e.target.value)} spellCheck={false} aria-label="Project name" />
+      <NameInput className="topbar__name" value={name} onChange={rename} label="Project name" />
       <div className="topbar__group">
         <IconButton icon={<Undo2 size={16} />} label="Undo" shortcut="⌘Z" onClick={undo} disabled={!canUndo} variant="ghost" />
         <IconButton icon={<Redo2 size={16} />} label="Redo" shortcut="⇧⌘Z" onClick={redo} disabled={!canRedo} variant="ghost" />
@@ -77,10 +73,14 @@ export function TopBar() {
       />
       <div className="topbar__spacer" />
       <div className="topbar__group">
-        <IconButton icon={<FilePlus2 size={16} />} label="New empty house" onClick={newHouse} variant="ghost" />
-        <IconButton icon={<Home size={16} />} label="Load sample house" onClick={loadSample} variant="ghost" />
-        <IconButton icon={<Upload size={16} />} label="Open .json" onClick={() => fileRef.current?.click()} variant="ghost" />
-        <IconButton icon={<Download size={16} />} label="Export .json" onClick={exportJSON} variant="ghost" />
+        <button className="btn btn--with-icon topbar__decide" onClick={() => setDialog('decide')}>
+          <Scale size={14} /> Compare and improve
+        </button>
+        <IconButton icon={<FileText size={16} />} label="Report to print" onClick={() => setDialog('report')} variant="ghost" />
+        <div className="topbar__divider" />
+        <IconButton icon={<FilePlus2 size={16} />} label="New house" onClick={() => setDialog('start')} variant="ghost" />
+        <IconButton icon={<Upload size={16} />} label="Open a file" onClick={() => fileRef.current?.click()} variant="ghost" />
+        <IconButton icon={<Download size={16} />} label="Save to a file" onClick={exportJSON} variant="ghost" />
         <input
           ref={fileRef}
           type="file"
@@ -99,6 +99,7 @@ export function TopBar() {
 
 export function Toolbar() {
   const tool = useStore((s) => s.tool)
+  const variant = useStore((s) => s.variant)
   const setTool = useStore((s) => s.setTool)
   const snap = useStore((s) => s.snap)
   const setSnap = useStore((s) => s.setSnap)
@@ -107,8 +108,10 @@ export function Toolbar() {
   return (
     <nav className="toolbar" aria-label="Tools">
       {TOOLS.map((t) => (
-        <IconButton key={t.id} icon={t.icon} label={t.label} shortcut={t.key} active={tool === t.id} onClick={() => setTool(t.id)} variant="tool" />
+        <IconButton key={t.id} icon={t.icon} label={t.label} shortcut={t.key} active={tool === t.id && !variant} onClick={() => setTool(t.id)} variant="tool" />
       ))}
+      <div className="toolbar__sep" />
+      <AddButton />
       <div className="toolbar__sep" />
       <button
         className={`toolbar__snap ${snap ? 'is-active' : ''}`}

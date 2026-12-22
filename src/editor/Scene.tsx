@@ -4,7 +4,9 @@ import { Canvas, useThree } from '@react-three/fiber'
 import { Grid, OrbitControls, OrthographicCamera, PerspectiveCamera } from '@react-three/drei'
 import { useStore } from '../store/useStore'
 import { Floors } from './Floors'
+import { Devices, Obstacles, Stairs } from './Devices'
 import { HeatSources, Radiators, Walls } from './Objects'
+import { Underlay } from './Underlay'
 import { OverlayProjector } from './overlay'
 import { SunLight } from './Sun'
 import { UfhPipes } from './UfhPipes'
@@ -12,6 +14,7 @@ import { NeighbourSlabs, Roof } from './Roof'
 import { ToolLayer } from './ToolLayer'
 import { useDrag } from './drag'
 import { useActiveLevelView, useLevelBelow } from './display'
+import { groundElevation } from '../model/geometry'
 
 function useHouseFrame() {
   const walls = useStore((s) => s.house.walls)
@@ -35,6 +38,7 @@ function Cameras() {
   const tool = useStore((s) => s.tool)
   const hover = useStore((s) => s.hover)
   const selection = useStore((s) => s.selection)
+  const group = useStore((s) => s.group)
   const dragging = useDrag((s) => !!s.drag)
   const { cx, cz, size } = useHouseFrame()
   const viewport = useThree((s) => s.size)
@@ -49,10 +53,11 @@ function Cameras() {
   const overDraggable =
     tool === 'select' &&
     !!hover &&
-    (hover.kind !== 'wall' || hover.id.startsWith('joint:') || (selection?.kind === 'wall' && selection.id === hover.id))
+    (hover.kind !== 'wall' || hover.id.startsWith('joint:') || (selection?.kind === 'wall' && selection.id === hover.id) || group.some((g) => g.kind === 'wall' && g.id === hover.id))
   const enabled = !dragging && !overDraggable
 
-  const target = useMemo<[number, number, number]>(() => [cx, 0, cz], [cx, cz])
+  const groundY = useStore((s) => groundElevation(s.house.levels))
+  const target = useMemo<[number, number, number]>(() => [cx, groundY, cz], [cx, cz, groundY])
   if (view === 'plan') {
     return (
       <>
@@ -76,7 +81,7 @@ function Cameras() {
   const d = size * 1.25 + 4
   return (
     <>
-      <PerspectiveCamera key="3d" makeDefault position={[cx + d * 0.55, d * 0.85, cz + d * 0.85]} fov={38} near={0.1} far={500} />
+      <PerspectiveCamera key="3d" makeDefault position={[cx + d * 0.55, groundY + d * 0.85, cz + d * 0.85]} fov={38} near={0.1} far={500} />
       <OrbitControls
         key="3d-controls"
         makeDefault
@@ -128,6 +133,10 @@ export function Scene() {
   const tool = useStore((s) => s.tool)
   const select = useStore((s) => s.select)
   const view = useStore((s) => s.view)
+  const levels = useStore((s) => s.house.levels)
+  const active = useStore((s) => s.activeLevelId)
+  // The grid is the garden; while working in a basement it lies on the basement floor.
+  const ground = levels.find((l) => l.id === active)?.basement ? 0 : groundElevation(levels)
   return (
     <Canvas
       shadows
@@ -135,12 +144,12 @@ export function Scene() {
       gl={{ antialias: true, alpha: true }}
       className={`scene scene--${tool}`}
       onPointerMissed={(e) => {
-        if (e.button === 0 && useStore.getState().tool === 'select') select(null)
+        if (e.button === 0 && useStore.getState().tool === 'select' && !e.shiftKey) select(null)
       }}
     >
       <Cameras />
       <SunLight />
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.002, 0]} receiveShadow visible={view === '3d'}>
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, ground - 0.002, 0]} receiveShadow visible={view === '3d'}>
         <planeGeometry args={[400, 400]} />
         <shadowMaterial opacity={0.07} />
       </mesh>
@@ -154,7 +163,7 @@ export function Scene() {
         sectionColor="#c5cad2"
         fadeDistance={70}
         fadeStrength={1.5}
-        position={[0, -0.001, 0]}
+        position={[0, ground - 0.001, 0]}
       />
       <Floors />
       <UfhPipes />
@@ -164,6 +173,10 @@ export function Scene() {
       <NeighbourSlabs />
       <Radiators />
       <HeatSources />
+      <Devices />
+      <Stairs />
+      <Obstacles />
+      <Underlay />
       <OverlayProjector />
       <ToolLayer />
     </Canvas>

@@ -166,7 +166,7 @@ export function UfhPipes() {
   const loops = useMemo(() => {
     if (!grid) return []
     return sim.zones.rooms
-      .filter((r) => r.ufh)
+      .filter((r) => r.ufh && r.ufh.surface === 'floor')
       .map((r) => {
         const zone = sim.zones.levels[r.levelId]
         const spacing = Math.max(0.08, r.ufh!.pipeSpacing / 1000)

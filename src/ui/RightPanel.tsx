@@ -1,20 +1,28 @@
 import { useRef, useState } from 'react'
-import { AlertTriangle, AppWindow, BatteryCharging, SolarPanel, Check, ClipboardPaste, Copy, DoorOpen, Flame, Heater, Info, Layers, PenLine, Plus, Trash2 } from 'lucide-react'
+import { AlertTriangle, AppWindow, BatteryCharging, BoxSelect, Car, SolarPanel, Check, ClipboardPaste, Copy, DoorOpen, Droplets, Flame, FlameKindling, Heater, Info, Layers, PanelTop, PenLine, Plus, Snowflake, Trash2, Wrench } from 'lucide-react'
 import { useActiveLevel, useStore } from '../store/useStore'
 import { useSimulation, useTimeIndex } from '../store/useSimulation'
-import { DEFAULT_UFH, DOOR_PRESETS, FLOOR_COVERINGS, THERMAL_MASS_PRESETS, VENTILATION_PRESETS, WALL_PRESETS, WINDOW_PRESETS } from '../model/defaults'
+import { DEFAULT_UFH, DEVICE_LABELS, DOOR_PRESETS, FLOOR_COVERINGS, HEAT_SOURCES, RADIATOR_KINDS, ROOM_TYPES, THERMAL_MASS_PRESETS, isElectricRadiator, VENTILATION_PRESETS, WALL_PRESETS, WINDOW_PRESETS } from '../model/defaults'
 import { add, clampOpeningOffset, scale, sub, wallLength } from '../model/geometry'
 import { compassLabel, planAzimuth } from '../sim/solar'
-import { fmtM3, gasM3, gasPricePerKwh } from '../model/gas'
 import { CLIMATE_PROFILES, typicalMonth } from '../sim/climate'
 import { WeatherCard, WeatherLoader } from './WeatherSection'
 import { eavesFor, normRect, roofShapes, sectionShape } from '../model/roof'
 import { MODULE, pvLayout, roofGeometry } from '../model/roofGeometry'
 import { useAnnualStore } from '../store/useAnnual'
-import type { HeatSource, Opening, PvArray, Radiator, RoofEndKey, RoofSection as RoofSectionModel, UnderfloorSettings, VentilationType, Wall } from '../model/types'
+import type { Opening, PvArray, Radiator, RadiatorKind, RoofEndKey, RoomTag, RoofSection as RoofSectionModel, UnderfloorSettings, VentilationType, Wall } from '../model/types'
 import { exteriorWallU, type Room } from '../sim/zones'
-import { heatPumpCOP, boilerEfficiency, flowTemperature, radiatorOutput } from '../sim/physics'
-import { NumberField, Section, SelectField, Segmented, TextField } from './controls'
+import { flowTemperature, radiatorOutput } from '../sim/physics'
+import { Advanced, CheckField, NameInput, NumberField, Section, SelectField, Segmented } from './controls'
+import { InspectorHeader } from './InspectorHeader'
+import { DormerIcon, RoofIcon } from './icons'
+import { EnergyTab } from './EnergyTab'
+import { HeatSourceInspector } from './SourceInspector'
+import { DeviceInspector } from './DeviceInspectors'
+import {
+  DividerInspector, DormerInspector, GroupInspector, LayersEditor, ObstacleInspector, RoofWindowInspector, RoomExtras, RoomKindFields, StairwellInspector, SummerSection,
+  UnderlaySection, WholeHouseSection, roomSelection,
+} from './HouseInspectors'
 import { SERIES, SERIES_OTHER, tempCSS } from './colors'
 import { fmtW } from './format'
 
@@ -30,6 +38,7 @@ export function RightPanel() {
           options={[
             { value: 'inspector', label: 'Inspector' },
             { value: 'building', label: 'Building' },
+            { value: 'energy', label: 'Energy' },
             { value: 'simulation', label: 'Climate' },
           ]}
         />
@@ -37,6 +46,7 @@ export function RightPanel() {
       <div className="panel__scroll">
         {tab === 'inspector' && <Inspector />}
         {tab === 'building' && <BuildingTab />}
+        {tab === 'energy' && <EnergyTab />}
         {tab === 'simulation' && <ClimateTab />}
       </div>
     </aside>
@@ -46,9 +56,11 @@ export function RightPanel() {
 function Inspector() {
   const selection = useStore((s) => s.selection)
   const house = useStore((s) => s.house)
+  const group = useStore((s) => s.group)
+  if (group.length > 1) return <GroupInspector group={group} />
   if (selection?.kind === 'wall') {
     const w = house.walls.find((x) => x.id === selection.id)
-    if (w) return <WallInspector wall={w} />
+    if (w) return w.open ? <DividerInspector /> : <WallInspector wall={w} />
   }
   if (selection?.kind === 'opening') {
     const o = house.openings.find((x) => x.id === selection.id)
@@ -62,6 +74,26 @@ function Inspector() {
   if (selection?.kind === 'heatSource') {
     const s = house.heatSources.find((x) => x.id === selection.id)
     if (s) return <HeatSourceInspector src={s} />
+  }
+  if (selection?.kind === 'device') {
+    const d = house.devices.find((x) => x.id === selection.id)
+    if (d) return <DeviceInspector d={d} />
+  }
+  if (selection?.kind === 'stairwell') {
+    const w = house.stairwells.find((x) => x.id === selection.id)
+    if (w) return <StairwellInspector s={w} />
+  }
+  if (selection?.kind === 'obstacle') {
+    const o = house.obstacles.find((x) => x.id === selection.id)
+    if (o) return <ObstacleInspector o={o} />
+  }
+  if (selection?.kind === 'roofWindow') {
+    const w = house.roofWindows.find((x) => x.id === selection.id)
+    if (w) return <RoofWindowInspector w={w} />
+  }
+  if (selection?.kind === 'dormer') {
+    const d = house.dormers.find((x) => x.id === selection.id)
+    if (d) return <DormerInspector d={d} />
   }
   if (selection?.kind === 'room') return <RoomInspector roomKey={selection.id} />
   if (selection?.kind === 'roof') {
@@ -91,6 +123,7 @@ function Overview() {
   const multi = house.levels.length > 1
   return (
     <>
+      <Checks />
       <Section title={`Rooms · ${sim.zones.rooms.length}`}>
         {sim.zones.rooms.length === 0 && <p className="muted">Closed rooms appear here automatically once walls enclose a space.</p>}
         {[...house.levels].reverse().map((level) => {
@@ -113,7 +146,7 @@ function Overview() {
                     <span className="swatch" style={{ background: tempCSS(temp, r.setpoint) }} />
                     <span className="list__main">
                       {r.name}
-                      {r.ufh && <span className="badge">UFH</span>}
+                      {r.ufh && <span className="badge">{r.ufh.surface === 'wall' ? 'Wall' : r.ufh.surface === 'ceiling' ? 'Ceiling' : 'Floor'} heating</span>}
                     </span>
                     <span className="list__meta">{r.area.toFixed(1)} m²</span>
                     <span className="list__value">{temp.toFixed(1)} °C</span>
@@ -136,8 +169,22 @@ function Overview() {
               }}
             >
               <Flame size={14} className="list__icon" />
-              <span className="list__main">{s.type === 'heatpump' ? 'Heat pump' : 'Gas boiler'}</span>
+              <span className="list__main">{HEAT_SOURCES[s.type].label}</span>
               <span className="list__value">{(s.capacity / 1000).toFixed(1)} kW</span>
+            </button>
+          ))}
+          {house.devices.map((d) => (
+            <button
+              key={d.id}
+              className="list__row"
+              onClick={() => {
+                setActiveLevel(d.levelId)
+                select({ kind: 'device', id: d.id })
+              }}
+            >
+              <PlugIcon kind={d.kind} />
+              <span className="list__main">{DEVICE_LABELS[d.kind]}</span>
+              <span className="list__meta">{house.levels.length > 1 ? house.levels.find((l) => l.id === d.levelId)?.name : ''}</span>
             </button>
           ))}
           <div className="list__row list__row--static">
@@ -172,52 +219,47 @@ function Overview() {
           <div className="list__row list__row--static">
             <PenLine size={14} className="list__icon" />
             <span className="list__main">Walls</span>
-            <span className="list__value">{house.walls.length}</span>
+            <span className="list__value">{house.walls.filter((w) => !w.open).length}</span>
           </div>
         </div>
       </Section>
-      {sim.warnings.length > 0 && (
-        <Section title="Checks">
-          <ul className="warnings">
-            {sim.warnings.map((w, i) => (
-              <li key={i} className={`warnings__item warnings__item--${w.level}`}>
-                {w.level === 'warn' ? <AlertTriangle size={14} /> : <Info size={14} />}
-                <span>{w.text}</span>
-              </li>
-            ))}
-          </ul>
-        </Section>
-      )}
       <p className="panel__help">
-        Select an object to edit it. Draw with <kbd>W</kbd> walls or <kbd>R</kbd> rooms, cut <kbd>N</kbd> windows and <kbd>D</kbd> doors into walls, add radiators with <kbd>A</kbd> and a heat source with <kbd>H</kbd>. Switch floors in the viewport's floor picker.
+        Click anything to change it. Draw with <kbd>W</kbd> walls or <kbd>R</kbd> rooms, cut in <kbd>N</kbd> windows and <kbd>D</kbd> doors, and press <kbd>E</kbd> to add everything else.
       </p>
     </>
   )
 }
 
-function InspectorHeader({
-  icon,
-  title,
-  onDelete,
-  actions,
-}: {
-  icon: React.ReactNode
-  title: string
-  onDelete?: () => void
-  actions?: React.ReactNode
-}) {
+/** What needs attention, each with a button that solves it where that is possible. */
+function Checks() {
+  const sim = useSimulation()
+  const runFix = useStore((s) => s.runFix)
+  if (!sim.warnings.length) return null
   return (
-    <div className="inspector__header">
-      <span className="inspector__icon">{icon}</span>
-      <h2>{title}</h2>
-      {actions}
-      {onDelete && (
-        <button className="icon-btn icon-btn--ghost icon-btn--danger" onClick={onDelete} data-tip="Delete  ⌫" aria-label="Delete">
-          <Trash2 size={15} />
-        </button>
-      )}
-    </div>
+    <Section title={`Checks · ${sim.warnings.length}`}>
+      <ul className="warnings">
+        {sim.warnings.map((w, i) => (
+          <li key={i} className={`warnings__item warnings__item--${w.level}`}>
+            {w.level === 'warn' ? <AlertTriangle size={14} /> : <Info size={14} />}
+            <span>
+              {w.text}
+              {w.fix && (
+                <button className="btn btn--xs warnings__fix" onClick={() => runFix(w.fix!)}>
+                  <Wrench size={11} /> {w.fix.label}
+                </button>
+              )}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </Section>
   )
+}
+
+const DEVICE_ICONS = { airco: Snowflake, stove: FlameKindling, tank: Droplets, charger: Car }
+function PlugIcon({ kind }: { kind: keyof typeof DEVICE_ICONS }) {
+  const Icon = DEVICE_ICONS[kind]
+  return <Icon size={14} className="list__icon" />
 }
 
 function WallInspector({ wall }: { wall: Wall }) {
@@ -233,10 +275,10 @@ function WallInspector({ wall }: { wall: Wall }) {
   const extArea = contacts.reduce((a, c) => a + c.area, 0)
   const simSettings = useStore((st) => st.house.simulation)
   const otherTemp =
-    wall.exposure === 'neighbour' ? simSettings.neighbourTemp : wall.exposure === 'unheated' ? simSettings.unheatedTemp : simSettings.outsideMean
+    wall.exposure === 'neighbour' ? simSettings.neighbourTemp : wall.exposure === 'unheated' ? simSettings.unheatedTemp : wall.exposure === 'ground' ? simSettings.groundTemp : simSettings.outsideMean
   const lossAtMean = extArea * wall.uValue * (simSettings.setpoint - otherTemp)
   const sideLabel =
-    wall.exposure === 'neighbour' ? 'Solid wall shared with neighbour' : wall.exposure === 'unheated' ? 'Solid wall facing unheated space' : 'Solid wall exposed to outside'
+    wall.exposure === 'neighbour' ? 'Solid wall shared with neighbour' : wall.exposure === 'unheated' ? 'Solid wall facing unheated space' : wall.exposure === 'ground' ? 'Solid wall against soil' : 'Solid wall exposed to outside'
   const preset = WALL_PRESETS.findIndex((p) => p.uValue === wall.uValue && p.thickness === wall.thickness)
   return (
     <>
@@ -253,7 +295,7 @@ function WallInspector({ wall }: { wall: Wall }) {
             update(wall.id, { b: add(wall.a, scale(dir, v)) })
           }}
         />
-        <NumberField label="Thickness" value={wall.thickness} step={0.01} min={0.05} max={1} unit="m" onChange={(v) => update(wall.id, { thickness: v })} />
+        {!wall.layers && <NumberField label="Thickness" value={wall.thickness} step={0.01} min={0.05} max={1} unit="m" onChange={(v) => update(wall.id, { thickness: v })} />}
       </Section>
       <Section title="Other side">
         <Segmented
@@ -264,19 +306,33 @@ function WallInspector({ wall }: { wall: Wall }) {
             { value: 'outside', label: 'Outside', title: 'Outside air' },
             { value: 'neighbour', label: 'Neighbour', title: 'A heated neighbouring dwelling (party wall)' },
             { value: 'unheated', label: 'Unheated', title: 'An unheated space such as a stairwell or garage' },
+            { value: 'ground', label: 'Soil', title: 'Below ground' },
           ]}
         />
         <p className="muted small">Only matters where the wall is on the edge of the building. Interior walls between your own rooms are detected automatically.</p>
       </Section>
       <Section title="Construction">
-        <SelectField
-          label="Preset"
-          value={preset}
-          options={[{ value: -1, label: 'Custom' }, ...WALL_PRESETS.map((p, i) => ({ value: i, label: p.label }))]}
-          onChange={(i) => i >= 0 && update(wall.id, { uValue: WALL_PRESETS[i].uValue, thickness: WALL_PRESETS[i].thickness })}
-        />
-        <NumberField label="U-value" value={wall.uValue} step={0.01} min={0.05} max={6} unit="W/m²K" onChange={(v) => update(wall.id, { uValue: v })} />
-        <button className="btn btn--subtle" onClick={() => updateAll(wall.levelId, { uValue: wall.uValue, thickness: wall.thickness })}>
+        {!wall.layers && (
+          <>
+            <SelectField
+              label="Preset"
+              value={preset}
+              options={[{ value: -1, label: 'Custom' }, ...WALL_PRESETS.map((p, i) => ({ value: i, label: p.label }))]}
+              onChange={(i) => i >= 0 && update(wall.id, { uValue: WALL_PRESETS[i].uValue, thickness: WALL_PRESETS[i].thickness })}
+            />
+            <NumberField label="U-value" value={wall.uValue} step={0.01} min={0.05} max={6} unit="W/m²K" onChange={(v) => update(wall.id, { uValue: v })} />
+          </>
+        )}
+        <LayersEditor wall={wall} />
+        {wall.layers && (
+          <dl className="kv">
+            <dt>U-value · thickness</dt>
+            <dd>
+              {wall.uValue.toFixed(2)} W/m²K · {(wall.thickness * 100).toFixed(1)} cm
+            </dd>
+          </dl>
+        )}
+        <button className="btn btn--subtle" onClick={() => updateAll(wall.levelId, { uValue: wall.uValue, thickness: wall.thickness, layers: wall.layers })}>
           Apply to all walls on this floor
         </button>
       </Section>
@@ -320,25 +376,35 @@ function RadiatorInspector({ r }: { r: Radiator }) {
   const house = useStore((s) => s.house)
   const t = useTimeIndex()
   const room = sim.zones.rooms.find((x) => x.radiatorIds.includes(r.id))
-  const src = house.heatSources[0]
+  const electric = isElectricRadiator(r)
+  const src = electric ? undefined : house.heatSources[0]
   const now = sim.on?.radiators[r.id]?.[t] ?? 0
   const flow = src ? flowTemperature(src, house.simulation.outsideMean, house.simulation.setpoint) : 0
   const atFlow = src ? radiatorOutput(r, flow, src.systemDeltaT, room?.setpoint ?? house.simulation.setpoint) : 0
   return (
     <>
-      <InspectorHeader icon={<Heater size={15} />} title="Radiator" onDelete={del} actions={<CopyButton onCopy={() => copyRadiator(r.id)} />} />
+      <InspectorHeader icon={<Heater size={15} />} title={RADIATOR_KINDS[r.kind].label} onDelete={del} actions={<CopyButton onCopy={() => copyRadiator(r.id)} />} />
       <RadiatorClipboard r={r} />
+      <Section title="Type">
+        <SelectField
+          label="Kind"
+          value={r.kind}
+          options={(Object.keys(RADIATOR_KINDS) as RadiatorKind[]).map((k) => ({ value: k, label: RADIATOR_KINDS[k].label }))}
+          onChange={(kind) => update(r.id, { kind, ratedOutput: RADIATOR_KINDS[kind].ratedOutput, width: RADIATOR_KINDS[kind].width, height: RADIATOR_KINDS[kind].height })}
+        />
+        <p className="muted small">{RADIATOR_KINDS[r.kind].hint}.</p>
+      </Section>
       <Section title="Size">
         <NumberField label="Width" value={r.width} step={0.1} min={0.3} max={4} unit="m" onChange={(v) => update(r.id, { width: v })} />
         <NumberField label="Height" value={r.height} step={0.05} min={0.2} max={2} unit="m" onChange={(v) => update(r.id, { height: v })} />
         <NumberField
-          label="Rated output"
+          label={electric ? 'Power' : 'Rated output'}
           value={r.ratedOutput}
           step={50}
           min={100}
           max={10000}
           unit="W"
-          hint="Output at ΔT50 (75/65/20 °C), per EN 442"
+          hint={electric ? 'Electricity it uses, all of which becomes heat' : 'Output with water of 75/65 °C, as in the catalogue (EN 442). It gives less with cooler water'}
           onChange={(v) => update(r.id, { ratedOutput: v })}
         />
       </Section>
@@ -346,139 +412,21 @@ function RadiatorInspector({ r }: { r: Radiator }) {
         <dl className="kv">
           <dt>Room</dt>
           <dd>{room?.name ?? <span className="text-warn">Not in a room</span>}</dd>
-          <dt>Output at {flow.toFixed(0)} °C flow</dt>
-          <dd>{fmtW(atFlow)}</dd>
+          {src && (
+            <>
+              <dt>Output at {flow.toFixed(0)} °C flow</dt>
+              <dd>{fmtW(atFlow)}</dd>
+            </>
+          )}
+          {!electric && !src && (
+            <>
+              <dt>Water</dt>
+              <dd className="text-warn">No heat source yet</dd>
+            </>
+          )}
           <dt>Output now (heating on)</dt>
           <dd>{fmtW(now)}</dd>
         </dl>
-      </Section>
-    </>
-  )
-}
-
-function HeatSourceInspector({ src }: { src: HeatSource }) {
-  const update = useStore((s) => s.updateHeatSource)
-  const del = useStore((s) => s.deleteSelection)
-  const sim = useSimulation()
-  const t = useTimeIndex()
-  const s = useStore((st) => st.house.simulation)
-  const on = sim.on
-  const flowNow = on?.flowTemp[t] ?? 0
-  const outNow = on?.outside[t] ?? s.outsideMean
-  const isHP = src.type === 'heatpump'
-  const effNow = isHP ? heatPumpCOP(src, flowNow || flowTemperature(src, outNow, s.setpoint), outNow) : boilerEfficiency(src, flowNow - src.systemDeltaT)
-  const patch = (p: Partial<HeatSource>) => update(src.id, p)
-  const hasUfh = sim.zones.rooms.some((r) => r.ufh)
-  return (
-    <>
-      <InspectorHeader icon={<Flame size={15} />} title={isHP ? 'Heat pump' : 'Gas boiler'} onDelete={del} />
-      <Section title="Type">
-        <Segmented
-          value={src.type}
-          onChange={(type) =>
-            patch(
-              type === 'heatpump'
-                ? { type, capacity: 6000, flowTemp: 45, systemDeltaT: 5 }
-                : { type, capacity: 24000, flowTemp: 70, systemDeltaT: 15 },
-            )
-          }
-          options={[
-            { value: 'heatpump', label: 'Heat pump' },
-            { value: 'gasboiler', label: 'Gas boiler' },
-          ]}
-        />
-        <NumberField
-          label={isHP ? 'Capacity (A7)' : 'Capacity'}
-          value={src.capacity / 1000}
-          step={0.5}
-          min={0.5}
-          max={60}
-          unit="kW"
-          onChange={(v) => patch({ capacity: v * 1000 })}
-        />
-        {isHP ? (
-          <NumberField
-            label="Carnot efficiency"
-            value={src.carnotEfficiency}
-            step={0.01}
-            min={0.2}
-            max={0.7}
-            hint="Fraction of the theoretical (Carnot) COP the unit achieves; 0.45–0.55 is typical"
-            onChange={(v) => patch({ carnotEfficiency: v })}
-          />
-        ) : (
-          <NumberField
-            label="Efficiency (non-cond.)"
-            value={src.boilerEfficiency * 100}
-            step={1}
-            min={50}
-            max={99}
-            unit="%"
-            hint="Efficiency at high return temperatures; condensing adds up to ~10 % below 55 °C return"
-            onChange={(v) => patch({ boilerEfficiency: v / 100 })}
-          />
-        )}
-      </Section>
-      <Section title="Flow temperature">
-        <Segmented
-          size="sm"
-          value={src.flowControl}
-          onChange={(flowControl) => patch({ flowControl })}
-          options={[
-            { value: 'weather', label: 'Weather compensated' },
-            { value: 'fixed', label: 'Fixed' },
-          ]}
-        />
-        <NumberField
-          label={src.flowControl === 'fixed' ? 'Flow temp' : 'Design flow temp'}
-          value={src.flowTemp}
-          step={1}
-          min={25}
-          max={85}
-          unit="°C"
-          onChange={(v) => patch({ flowTemp: v })}
-        />
-        {src.flowControl === 'weather' && (
-          <NumberField label="At outside temp" value={src.designOutsideTemp} step={1} min={-30} max={10} unit="°C" onChange={(v) => patch({ designOutsideTemp: v })} />
-        )}
-        <NumberField label="Flow–return ΔT" value={src.systemDeltaT} step={1} min={2} max={25} unit="K" onChange={(v) => patch({ systemDeltaT: v })} />
-        {hasUfh && (
-          <NumberField
-            label="Underfloor max flow"
-            value={src.ufhMaxFlow}
-            step={1}
-            min={25}
-            max={55}
-            unit="°C"
-            hint="Mixing valve: underfloor loops never get water hotter than this, even when radiators run hotter"
-            onChange={(v) => patch({ ufhMaxFlow: v })}
-          />
-        )}
-      </Section>
-      <Section title="At playhead (heating on)">
-        <dl className="kv">
-          <dt>Outside</dt>
-          <dd>{outNow.toFixed(1)} °C</dd>
-          <dt>Flow temperature</dt>
-          <dd>{flowNow > 0 ? `${flowNow.toFixed(1)} °C` : '—'}</dd>
-          <dt>Heat delivered</dt>
-          <dd>{fmtW(on?.heat[t] ?? 0)}</dd>
-          <dt>{isHP ? 'COP' : 'Efficiency'}</dt>
-          <dd>{isHP ? effNow.toFixed(2) : `${(effNow * 100).toFixed(0)} %`}</dd>
-          {!isHP && (
-            <>
-              <dt>Gas use</dt>
-              <dd>
-                {fmtM3(gasM3((on?.input[t] ?? 0) / 1000, s))}/h · {fmtW(on?.input[t] ?? 0)}
-              </dd>
-            </>
-          )}
-        </dl>
-        {!isHP && (
-          <p className="muted small">
-            €{s.gasPricePerM3.toFixed(2)}/m³ at {s.gasKwhPerM3} kWh/m³ = €{gasPricePerKwh(s).toFixed(3)} per kWh of gas.
-          </p>
-        )}
       </Section>
     </>
   )
@@ -494,14 +442,14 @@ function RoomInspector({ roomKey }: { roomKey: string }) {
   const i = room.index
   const loss = sim.losses[i]
   const tag = house.roomTags.find((x) => x.id === room.tagId)
-  const save = (p: { name?: string; setpoint?: number | undefined; ufh?: UnderfloorSettings }) =>
+  const selectGroup = useStore((s) => s.selectGroup)
+  const save = (p: Partial<RoomTag>) =>
     upsert(
       {
+        ...tag,
         levelId: room.levelId,
         position: tag?.position ?? room.label,
         name: tag?.name ?? room.name,
-        setpoint: tag?.setpoint,
-        ufh: tag?.ufh,
         ...p,
       },
       tag?.id,
@@ -520,17 +468,33 @@ function RoomInspector({ roomKey }: { roomKey: string }) {
   const levelName = house.levels.find((l) => l.id === room.levelId)?.name
   const total = Math.max(1, loss.total)
   const custom = tag?.setpoint !== undefined
-  const ok = loss.radiatorCapacity + loss.ufhCapacity >= loss.total * 0.98
+  const ok = !room.heated || loss.radiatorCapacity + loss.ufhCapacity >= loss.total * 0.98
   return (
     <>
-      <InspectorHeader icon={<span className="swatch" style={{ background: tempCSS(sim.on?.rooms[i][t] ?? room.setpoint, room.setpoint) }} />} title={room.name} />
+      <InspectorHeader icon={<span className="swatch" style={{ background: tempCSS(sim.on?.rooms[i][t] ?? room.setpoint, room.setpoint) }} />} title={room.name}
+        actions={
+          <button className="icon-btn icon-btn--ghost" onClick={() => selectGroup(roomSelection(house, room))} aria-label="Select walls and contents" data-tip="Select its walls and contents, to move or copy">
+            <BoxSelect size={15} />
+          </button>
+        }
+      />
       <Section title="Room">
-        <TextField label="Name" value={room.name} onChange={(name) => save({ name })} />
-        <label className="field field--check">
-          <span className="field__label">Own setpoint</span>
-          <input type="checkbox" checked={custom} onChange={(e) => save({ setpoint: e.target.checked ? house.simulation.setpoint : undefined })} />
-        </label>
-        {custom && <NumberField label="Setpoint" value={room.setpoint} step={0.5} min={5} max={30} unit="°C" onChange={(v) => save({ setpoint: v })} />}
+        <div className="field">
+          <span className="field__label">Name</span>
+          <span className="field__input field__input--text">
+            <NameInput value={room.name} onChange={(name) => save({ name })} label="Room name" />
+          </span>
+        </div>
+        <RoomKindFields room={room} tag={tag} save={save} />
+        {room.heated && (
+          <CheckField
+            label="Own temperature"
+            hint={room.type && ROOM_TYPES[room.type].setpoint ? `A ${ROOM_TYPES[room.type].label.toLowerCase()} starts at ${ROOM_TYPES[room.type].setpoint} °C` : 'Otherwise it follows the thermostat of the house'}
+            checked={custom}
+            onChange={(on) => save({ setpoint: on ? room.setpoint : undefined })}
+          />
+        )}
+        {room.heated && custom && <NumberField label="Temperature" value={room.setpoint} step={0.5} min={5} max={30} unit="°C" onChange={(v) => save({ setpoint: v })} />}
         <dl className="kv">
           {house.levels.length > 1 && (
             <>
@@ -578,15 +542,16 @@ function RoomInspector({ roomKey }: { roomKey: string }) {
         </p>
       </Section>
       <UnderfloorSection room={room} tagUfh={tag?.ufh} onChange={(ufh) => save({ ufh })} />
+      <RoomExtras room={room} tag={tag} save={save} Hours={HourPainter} />
       <Section title="Heating">
         <dl className="kv">
           <dt>Radiators</dt>
           <dd>{room.radiatorIds.length}</dd>
           <dt>Solar gains, average</dt>
           <dd>{fmtW(sim.solarByRoom[i] ?? 0)}</dd>
-          <dt>{room.ufh ? 'Heating capacity' : 'Radiator capacity'}</dt>
+          <dt>Can give at most</dt>
           <dd className={ok ? '' : 'text-warn'}>
-            {fmtW(loss.radiatorCapacity + loss.ufhCapacity)} {ok ? '' : '· undersized'}
+            {fmtW(loss.radiatorCapacity + loss.ufhCapacity)} {ok ? '' : '· too little'}
           </dd>
           <dt>Now · heating on</dt>
           <dd>{sim.on ? `${sim.on.rooms[i][t].toFixed(1)} °C` : '—'}</dd>
@@ -608,7 +573,7 @@ function BuildingTab() {
       <FloorsSection />
       <BoundariesSection />
       <RoofSection />
-      <Section title="Envelope">
+      <Section title="Insulation">
         <NumberField label="Roof U-value" value={b.roofU} step={0.01} min={0.05} max={5} unit="W/m²K" onChange={(v) => update({ roofU: v })} />
         <NumberField
           label="Floor U-value"
@@ -632,7 +597,9 @@ function BuildingTab() {
         />
       </Section>
       <VentilationSection />
-      <BatterySection />
+      <SummerSection />
+      <UnderlaySection />
+      <WholeHouseSection />
       <Section title="Thermal behaviour">
         <SelectField
           label="Thermal mass"
@@ -724,59 +691,6 @@ function ClimateTab() {
       <Section title="Run">
         <NumberField label="Duration" value={s.durationHours} step={6} min={6} max={336} unit="h" onChange={(v) => update({ durationHours: v })} />
       </Section>
-      <Section title="Energy prices">
-        <NumberField label="Electricity" value={s.electricityPrice} step={0.01} min={0} max={2} unit="€/kWh" onChange={(v) => update({ electricityPrice: v })} />
-        <NumberField
-          label="Gas"
-          value={s.gasPricePerM3}
-          step={0.01}
-          min={0}
-          max={10}
-          unit="€/m³"
-          hint="Price per cubic metre as on your bill, including taxes"
-          onChange={(v) => update({ gasPricePerM3: v })}
-        />
-        <NumberField
-          label="Gas energy content"
-          value={s.gasKwhPerM3}
-          step={0.01}
-          min={5}
-          max={15}
-          unit="kWh/m³"
-          hint="Calorific value of the gas (upper value, as billed). Dutch Groningen-quality gas ≈ 9.77, high-calorific natural gas ≈ 11"
-          onChange={(v) => update({ gasKwhPerM3: v })}
-        />
-        <NumberField
-          label="Electricity CO₂"
-          value={s.electricityCo2}
-          step={0.01}
-          min={0}
-          max={1.5}
-          unit="kg/kWh"
-          onChange={(v) => update({ electricityCo2: v })}
-        />
-        <NumberField
-          label="Feed-in"
-          value={s.feedInPrice}
-          step={0.01}
-          min={0}
-          max={1}
-          unit="€/kWh"
-          hint="What you get per kWh of solar power exported to the grid"
-          onChange={(v) => update({ feedInPrice: v })}
-        />
-        <NumberField
-          label="Household use"
-          value={s.householdKwh}
-          step={100}
-          min={0}
-          max={20000}
-          unit="kWh/yr"
-          hint="Electricity for lighting and appliances (not heating). Solar power covers this first, then the heat pump"
-          onChange={(v) => update({ householdKwh: v })}
-        />
-        <NumberField label="Gas CO₂" value={s.gasCo2PerM3} step={0.01} min={0} max={5} unit="kg/m³" onChange={(v) => update({ gasCo2PerM3: v })} />
-      </Section>
     </>
   )
 }
@@ -788,6 +702,8 @@ function OpeningInspector({ opening, wall }: { opening: Opening; wall: Wall }) {
   const s = useStore((st) => st.house.simulation)
   const level = useStore((st) => st.house.levels.find((l) => l.id === wall.levelId))
   const isWindow = opening.kind === 'window'
+  const glazed = isWindow || opening.gValue > 0
+  const summer = useStore((st) => st.house.building.summer)
   const presets: { label: string; uValue: number; gValue?: number }[] = isWindow ? WINDOW_PRESETS : DOOR_PRESETS
   const preset = presets.findIndex((p) => p.uValue === opening.uValue && (p.gValue === undefined || p.gValue === opening.gValue))
   const contact = sim.zones.rooms.flatMap((r) => r.exterior.filter((c) => c.id === opening.id).map((c) => ({ room: r, c })))[0]
@@ -803,7 +719,7 @@ function OpeningInspector({ opening, wall }: { opening: Opening; wall: Wall }) {
     <>
       <InspectorHeader
         icon={isWindow ? <AppWindow size={15} /> : <DoorOpen size={15} />}
-        title={isWindow ? 'Window' : 'Door'}
+        title={isWindow ? 'Window' : glazed ? 'Glass door' : 'Door'}
         onDelete={del}
         actions={<CopyOpeningButton opening={opening} />}
       />
@@ -853,7 +769,7 @@ function OpeningInspector({ opening, wall }: { opening: Opening; wall: Wall }) {
           }}
         />
         <NumberField label="U-value" value={opening.uValue} step={0.05} min={0.3} max={7} unit="W/m²K" onChange={(v) => patch({ uValue: v })} />
-        {isWindow && (
+        {glazed && (
           <NumberField
             label="g-value"
             value={opening.gValue}
@@ -865,8 +781,15 @@ function OpeningInspector({ opening, wall }: { opening: Opening; wall: Wall }) {
           />
         )}
       </Section>
-      {isWindow && (
+      {glazed && (
         <Section title="Shading">
+          <CheckField
+            label="Automatic outside screen"
+            hint={summer.autoScreens ? 'Switched on for every window in the Building tab' : 'Lowers itself when the sun would overheat the room'}
+            checked={!!opening.autoScreen || summer.autoScreens}
+            disabled={summer.autoScreens}
+            onChange={(autoScreen) => patch({ autoScreen })}
+          />
           <NumberField
             label="Overhang depth"
             value={opening.overhang}
@@ -889,13 +812,13 @@ function OpeningInspector({ opening, wall }: { opening: Opening; wall: Wall }) {
             />
           )}
           <NumberField
-            label="Blinds / screens"
+            label="Always shaded"
             value={opening.shading * 100}
             step={5}
             min={0}
             max={100}
             unit="%"
-            hint="Share of sunlight blocked by blinds, screens, trees or a building right in front"
+            hint="Share of sunlight blocked all year by curtains, film or something right in front"
             onChange={(v) => patch({ shading: v / 100 })}
           />
           {eaves && <p className="muted small">The roof's eaves shade this window too ({eaves.toFixed(2)} m deep).</p>}
@@ -913,7 +836,7 @@ function OpeningInspector({ opening, wall }: { opening: Opening; wall: Wall }) {
               <dd>{fmtW(contact.c.area * contact.c.uValue * (contact.room.setpoint - s.outsideMean))}</dd>
               <dt>vs. same area of wall</dt>
               <dd>{fmtW(contact.c.area * wall.uValue * (contact.room.setpoint - s.outsideMean))}</dd>
-              {isWindow && (
+              {glazed && (
                 <>
                   <dt>Faces</dt>
                   <dd>{facing}</dd>
@@ -941,6 +864,7 @@ function FloorsSection() {
   const update = useStore((s) => s.updateLevel)
   const del = useStore((s) => s.deleteLevel)
   const addLevel = useStore((s) => s.addLevel)
+  const addBasement = useStore((s) => s.addBasement)
   return (
     <Section
       title="Floors"
@@ -953,13 +877,7 @@ function FloorsSection() {
       {[...levels].reverse().map((l) => (
         <div key={l.id} className={`floor-row ${l.id === active.id ? 'is-active' : ''}`} onClick={() => setActive(l.id)}>
           <Layers size={14} className="list__icon" />
-          <input
-            className="floor-row__name"
-            value={l.name}
-            onChange={(e) => update(l.id, { name: e.target.value })}
-            onClick={(e) => e.stopPropagation()}
-            aria-label="Floor name"
-          />
+          <NameInput className="floor-row__name" value={l.name} onChange={(name) => update(l.id, { name })} label="Floor name" />
           <span className="floor-row__height">
             <NumberField label="" value={l.height} step={0.05} min={2} max={6} unit="m" onChange={(v) => update(l.id, { height: v })} />
           </span>
@@ -976,6 +894,11 @@ function FloorsSection() {
           </button>
         </div>
       ))}
+      {!levels[0].basement && (
+        <button className="btn btn--subtle" onClick={addBasement}>
+          <Plus size={13} /> Add basement
+        </button>
+      )}
     </Section>
   )
 }
@@ -1190,7 +1113,8 @@ function RoofFields({ value, onChange, allowFlat = true }: { value: RoofFieldsVa
           ...(allowFlat ? [{ value: 'flat' as const, label: 'Flat' }] : []),
           { value: 'gable' as const, label: 'Gable (pitched)' },
           { value: 'hip' as const, label: 'Hip' },
-          { value: 'shed' as const, label: 'Shed (mono-pitch)' },
+          { value: 'mansard' as const, label: 'Mansard (steep, then flatter)' },
+          { value: 'shed' as const, label: 'Shed (one slope)' },
         ]}
         onChange={(type) => onChange({ type })}
       />
@@ -1234,7 +1158,7 @@ function RoofFields({ value, onChange, allowFlat = true }: { value: RoofFieldsVa
   )
 }
 
-const ROOF_LABEL: Record<RoofSectionModel['type'], string> = { flat: 'Flat', gable: 'Gable', hip: 'Hip', shed: 'Shed' }
+const ROOF_LABEL: Record<RoofSectionModel['type'], string> = { flat: 'Flat', gable: 'Gable', hip: 'Hip', shed: 'Shed', mansard: 'Mansard' }
 
 /** Building tab: the drawn roof sections and the defaults for new ones. */
 function RoofSection() {
@@ -1244,6 +1168,11 @@ function RoofSection() {
   const update = useStore((s) => s.updateBuilding)
   const setEditRoof = useStore((s) => s.setEditRoof)
   const select = useStore((s) => s.select)
+  const fitRoofTo = useStore((s) => s.fitRoofTo)
+  const fit = () => {
+    fitRoofTo(levels[levels.length - 1].id)
+    setEditRoof(true)
+  }
   if (b.roofBoundary !== 'outside') return null
   return (
     <Section
@@ -1282,16 +1211,19 @@ function RoofSection() {
           })}
         </div>
       )}
-      <details className="weather-replace">
-        <summary>Defaults for new sections</summary>
+      <button className="btn btn--subtle" onClick={fit} data-tip="Replaces the roof on the top floor by one that follows its outer walls">
+        Fit a roof to the outline
+      </button>
+      <Advanced label="Shape for new sections">
         <RoofFields value={b.roof} onChange={(p) => update({ roof: { ...b.roof, ...p } })} allowFlat={false} />
-      </details>
+      </Advanced>
     </Section>
   )
 }
 
 /** Inspector for one drawn roof section. */
 function RoofInspector({ section }: { section: RoofSectionModel }) {
+  const setTool = useStore((s) => s.setTool)
   const update = useStore((s) => s.updateRoof)
   const del = useStore((s) => s.deleteSelection)
   const house = useStore((s) => s.house)
@@ -1307,6 +1239,16 @@ function RoofInspector({ section }: { section: RoofSectionModel }) {
       <InspectorHeader icon={<RoofIcon size={15} />} title="Roof section" onDelete={del} />
       <Section title="Shape">
         <RoofFields value={section} onChange={patch} />
+        {section.type !== 'flat' && (
+          <div className="btn-row">
+            <button className="btn" onClick={() => setTool('roofWindow')}>
+              <PanelTop size={13} /> Roof window
+            </button>
+            <button className="btn" onClick={() => setTool('dormer')}>
+              <DormerIcon size={13} /> Dormer
+            </button>
+          </div>
+        )}
       </Section>
       <Section title="Placement">
         <SelectField
@@ -1353,83 +1295,73 @@ function RoofInspector({ section }: { section: RoofSectionModel }) {
   )
 }
 
-/** A simple pitched-roof glyph. */
-export function RoofIcon({ size = 16, className }: { size?: number; className?: string }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className={className}>
-      <path d="M2 13 12 5l10 8" />
-      <path d="M5 11v8h14v-8" />
-      <path d="M9 19v-5h6v5" strokeOpacity={0.45} />
-    </svg>
-  )
-}
-
-/** 24 hour cells: click or drag to paint comfort (dark) vs setback (light) hours. */
-function ScheduleEditor() {
-  const sched = useStore((s) => s.house.simulation.schedule)
-  const update = useStore((s) => s.updateSimulation)
+/** 24 hour cells: click or drag to paint warm (dark) and cooler (light) hours. */
+function HourPainter({ hours: saved, onChange }: { hours: boolean[]; onChange: (h: boolean[]) => void }) {
   const paint = useRef<boolean | null>(null)
   const draft = useRef<boolean[] | null>(null)
   const [preview, setPreview] = useState<boolean[] | null>(null)
-  const hours = preview ?? sched.comfortHours
+  const hours = preview ?? saved
   const commit = () => {
-    if (draft.current) update({ schedule: { ...sched, comfortHours: draft.current } })
+    if (draft.current) onChange(draft.current)
     draft.current = null
     paint.current = null
     setPreview(null)
   }
   const apply = (h: number) => {
     if (paint.current === null) return
-    const next = [...(draft.current ?? sched.comfortHours)]
+    const next = [...(draft.current ?? saved)]
     next[h] = paint.current
     draft.current = next
     setPreview(next)
   }
-  const comfortCount = hours.filter(Boolean).length
   return (
     <>
-      <label className="field field--check">
-        <span className="field__label">Night/day schedule</span>
-        <input type="checkbox" checked={sched.enabled} onChange={(e) => update({ schedule: { ...sched, enabled: e.target.checked } })} />
-      </label>
+      <div className="schedule" onPointerLeave={commit} onPointerUp={commit}>
+        {hours.map((on, h) => (
+          <button
+            key={h}
+            className={`schedule__cell ${on ? 'is-on' : ''}`}
+            onPointerDown={(e) => {
+              e.preventDefault()
+              paint.current = !on
+              apply(h)
+            }}
+            onPointerEnter={() => apply(h)}
+            onKeyDown={(e) => {
+              if (e.key !== 'Enter' && e.key !== ' ') return
+              e.preventDefault()
+              onChange(saved.map((v, k) => (k === h ? !v : v)))
+            }}
+            aria-pressed={on}
+            aria-label={`${h}:00 ${on ? 'warm' : 'cooler'}`}
+            title={`${String(h).padStart(2, '0')}:00–${String(h + 1).padStart(2, '0')}:00 · ${on ? 'warm' : 'cooler'}`}
+          />
+        ))}
+      </div>
+      <div className="schedule__axis">
+        <span>0</span>
+        <span>6</span>
+        <span>12</span>
+        <span>18</span>
+        <span>24</span>
+      </div>
+    </>
+  )
+}
+
+function ScheduleEditor() {
+  const sched = useStore((s) => s.house.simulation.schedule)
+  const update = useStore((s) => s.updateSimulation)
+  const set = (p: Partial<typeof sched>) => update({ schedule: { ...sched, ...p } })
+  return (
+    <>
+      <CheckField label="Cooler at night or when away" checked={sched.enabled} onChange={(enabled) => set({ enabled })} />
       {sched.enabled && (
         <>
-          <div className="schedule" onPointerLeave={commit} onPointerUp={commit}>
-            {hours.map((on, h) => (
-              <button
-                key={h}
-                className={`schedule__cell ${on ? 'is-on' : ''}`}
-                onPointerDown={(e) => {
-                  e.preventDefault()
-                  paint.current = !on
-                  apply(h)
-                }}
-                onPointerEnter={() => apply(h)}
-                aria-label={`${h}:00 ${on ? 'comfort' : 'setback'}`}
-                title={`${String(h).padStart(2, '0')}:00–${String(h + 1).padStart(2, '0')}:00 · ${on ? 'comfort' : 'setback'}`}
-              />
-            ))}
-          </div>
-          <div className="schedule__axis">
-            <span>0</span>
-            <span>6</span>
-            <span>12</span>
-            <span>18</span>
-            <span>24</span>
-          </div>
-          <NumberField
-            label="Setback"
-            value={sched.setback}
-            step={0.5}
-            min={0}
-            max={10}
-            unit="K"
-            hint="How much lower the thermostat goes outside comfort hours"
-            onChange={(setback) => update({ schedule: { ...sched, setback } })}
-          />
-          <p className="muted small">
-            {comfortCount} h at setpoint, {24 - comfortCount} h at {sched.setback} K lower. Click or drag across the hours to change them.
-          </p>
+          <HourPainter hours={sched.comfortHours} onChange={(comfortHours) => set({ comfortHours })} />
+          <NumberField label="Lower by" value={sched.setback} step={0.5} min={0} max={10} unit="K" hint="How much lower the thermostat goes in the light hours" onChange={(setback) => set({ setback })} />
+          <CheckField label="Smart thermostat" hint="Starts early enough to be warm when the warm hours begin" checked={sched.preheat} onChange={(preheat) => set({ preheat })} />
+          <p className="muted small">Click or drag across the hours: orange is warm. A room can have its own hours in its settings.</p>
         </>
       )}
     </>
@@ -1442,25 +1374,33 @@ function UnderfloorSection({ room, tagUfh, onChange }: { room: Room; tagUfh?: Un
   const src = useStore((s) => s.house.heatSources[0])
   const u = tagUfh ?? { ...DEFAULT_UFH, enabled: false }
   const set = (p: Partial<UnderfloorSettings>) => onChange({ ...u, ...p })
+  const surface = u.surface ?? 'floor'
   const loss = sim.losses[room.index]
   const out = sim.on?.ufh[room.index]?.[t]
   const floorNow = sim.on?.floorTemp[room.index]?.[t]
   const covered = room.area * u.coverage
   return (
-    <Section title="Underfloor heating">
-      <label className="field field--check">
-        <span className="field__label">Underfloor heating</span>
-        <input type="checkbox" checked={u.enabled} onChange={(e) => set({ enabled: e.target.checked })} />
-      </label>
+    <Section title="Floor, wall or ceiling heating">
+      <CheckField label="Pipes in this room" checked={u.enabled} onChange={(enabled) => set({ enabled })} />
       {u.enabled && (
         <>
+          <Segmented
+            size="sm"
+            value={surface}
+            onChange={(v) => set({ surface: v })}
+            options={[
+              { value: 'floor', label: 'Floor' },
+              { value: 'wall', label: 'Wall' },
+              { value: 'ceiling', label: 'Ceiling' },
+            ]}
+          />
           <Segmented
             size="sm"
             value={u.system}
             onChange={(system) => set({ system })}
             options={[
-              { value: 'wet', label: 'In screed', title: 'Pipes in ~65 mm screed: lots of stored heat, slow to react' },
-              { value: 'dry', label: 'Dry panels', title: 'Low-mass panels under the floor: reacts faster' },
+              { value: 'wet', label: surface === 'floor' ? 'In screed' : 'In plaster', title: 'Pipes in a thick layer: lots of stored heat, slow to react' },
+              { value: 'dry', label: 'Dry panels', title: 'Thin panels: reacts faster' },
             ]}
           />
           <SelectField
@@ -1469,7 +1409,7 @@ function UnderfloorSection({ room, tagUfh, onChange }: { room: Room; tagUfh?: Un
             options={[100, 150, 200, 300].map((v) => ({ value: v, label: `${v} mm` }))}
             onChange={(pipeSpacing) => set({ pipeSpacing })}
           />
-          <SelectField label="Floor covering" value={u.covering} options={FLOOR_COVERINGS} onChange={(covering) => set({ covering })} />
+          {surface === 'floor' && <SelectField label="Floor covering" value={u.covering} options={FLOOR_COVERINGS} onChange={(covering) => set({ covering })} />}
           <NumberField
             label="Coverage"
             value={u.coverage * 100}
@@ -1477,7 +1417,7 @@ function UnderfloorSection({ room, tagUfh, onChange }: { room: Room; tagUfh?: Un
             min={10}
             max={100}
             unit="%"
-            hint="Share of the floor with pipes (furniture zones and kitchen units are usually left out)"
+            hint="Share of the floor area that has pipes"
             onChange={(v) => set({ coverage: v / 100 })}
           />
           <dl className="kv">
@@ -1493,7 +1433,7 @@ function UnderfloorSection({ room, tagUfh, onChange }: { room: Room; tagUfh?: Un
             )}
             <dt>Output now</dt>
             <dd>{out !== undefined ? fmtW(out) : '—'}</dd>
-            <dt>Floor surface now</dt>
+            <dt>Surface now</dt>
             <dd>{floorNow !== undefined ? `${floorNow.toFixed(1)} °C` : '—'}</dd>
           </dl>
         </>
@@ -1540,7 +1480,7 @@ function ClimateDataSection() {
             onChange={(climateOffset) => update({ climateOffset })}
           />
           <button className="btn btn--subtle" onClick={() => update(typicalMonth(s.climateProfile, s.month, s.climateOffset))}>
-            Use typical {month} weather for the {s.durationHours} h run
+            Use typical {month} in the {s.durationHours} h run
           </button>
           <p className="muted small">Drives the Year view in the results panel. Approximate climate averages with simulated day-to-day weather.</p>
         </>
@@ -1657,7 +1597,7 @@ function RadiatorClipboard({ r }: { r: Radiator }) {
   const room = sim.zones.rooms.find((x) => x.radiatorIds.includes(r.id))
   const inRoom = room ? radiators.filter((x) => room.radiatorIds.includes(x.id)) : []
   const onFloor = radiators.filter((x) => x.levelId === r.levelId)
-  const matches = r.width === copied.width && r.height === copied.height && r.ratedOutput === copied.ratedOutput
+  const matches = r.kind === copied.kind && r.width === copied.width && r.height === copied.height && r.ratedOutput === copied.ratedOutput
   const run = (ids: string[]) => {
     const n = paste(ids)
     setFlash(`Pasted onto ${n} radiator${n === 1 ? '' : 's'}`)
@@ -1668,7 +1608,7 @@ function RadiatorClipboard({ r }: { r: Radiator }) {
       <div className="clipboard__what">
         <ClipboardPaste size={13} />
         <span>
-          {copied.width.toFixed(2)} × {copied.height.toFixed(2)} m · {Math.round(copied.ratedOutput).toLocaleString()} W at ΔT50
+          {copied.width.toFixed(2)} × {copied.height.toFixed(2)} m · {RADIATOR_KINDS[copied.kind].label}, {Math.round(copied.ratedOutput).toLocaleString()} W
         </span>
       </div>
       <div className="clipboard__actions">
@@ -1863,61 +1803,3 @@ function RoofEndInspector({ section, endKey }: { section: RoofSectionModel; endK
   )
 }
 
-/** Building tab: home battery that stores surplus solar power. */
-function BatterySection() {
-  const b = useStore((s) => s.house.battery)
-  const update = useStore((s) => s.updateBattery)
-  const hasPv = useStore((s) => s.house.pvArrays.length > 0)
-  const sim = useSimulation()
-  return (
-    <Section title="Home battery">
-      <label className="field field--check">
-        <span className="field__label">Battery</span>
-        <input type="checkbox" checked={b.enabled} onChange={(e) => update({ enabled: e.target.checked })} />
-      </label>
-      {b.enabled && (
-        <>
-          <NumberField label="Capacity" value={b.capacityKwh} step={0.5} min={0.5} max={100} unit="kWh" onChange={(capacityKwh) => update({ capacityKwh })} />
-          <NumberField
-            label="Max power"
-            value={b.powerKw}
-            step={0.5}
-            min={0.5}
-            max={30}
-            unit="kW"
-            hint="Highest charge or discharge rate"
-            onChange={(powerKw) => update({ powerKw })}
-          />
-          <NumberField
-            label="Round-trip efficiency"
-            value={b.efficiency * 100}
-            step={1}
-            min={50}
-            max={100}
-            unit="%"
-            hint="Share of the energy put in that comes back out (≈ 90 % for home lithium batteries)"
-            onChange={(v) => update({ efficiency: v / 100 })}
-          />
-          <NumberField
-            label="Reserve"
-            value={b.reserve * 100}
-            step={5}
-            min={0}
-            max={90}
-            unit="%"
-            hint="Kept in the battery and never used (backup, battery life)"
-            onChange={(v) => update({ reserve: v / 100 })}
-          />
-          {sim.on && (
-            <dl className="kv">
-              <dt>Delivered in the {useStore.getState().house.simulation.durationHours} h run</dt>
-              <dd>{sim.on.batteryDischarged.toFixed(1)} kWh</dd>
-            </dl>
-          )}
-          {!hasPv && <p className="small text-warn">There are no solar panels yet, so the battery has nothing to store.</p>}
-          <p className="muted small">Surplus solar power charges the battery; it covers household use and the heat pump when the sun can't. See the Year view for its yearly value.</p>
-        </>
-      )}
-    </Section>
-  )
-}

@@ -219,6 +219,7 @@ export function weatherClimate(w: WeatherData, startHour = 0): Climate {
   const ground = w.ground
   const annualMean = summary.mean
   return {
+    day: (h) => Math.floor(wrap(Math.floor(h + startHour)) / 24),
     outside: (h) => {
       const x = h + startHour
       const i = Math.floor(x)

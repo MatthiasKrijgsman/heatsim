@@ -1,7 +1,8 @@
 import { useMemo } from 'react'
 import { Edges, Line } from '@react-three/drei'
 import type { ThreeEvent } from '@react-three/fiber'
-import type { HeatSource, Opening, Radiator, Vec2, Wall } from '../model/types'
+import type { HeatSource, HeatSourceType, Opening, Radiator, Vec2, Wall } from '../model/types'
+import { isElectricRadiator } from '../model/defaults'
 import { levelElevation, openingSpan, wallLength } from '../model/geometry'
 import { useStore } from '../store/useStore'
 import { useSimulation, useTimeIndex } from '../store/useSimulation'
@@ -9,15 +10,18 @@ import { ACCENT, WALL_STYLES, WARM } from '../ui/colors'
 import { startDrag } from './drag'
 import { useLevelViews, type LevelView } from './display'
 
-type InteractiveKind = 'wall' | 'opening' | 'radiator' | 'heatSource'
+type InteractiveKind = 'wall' | 'opening' | 'radiator' | 'heatSource' | 'device' | 'stairwell' | 'obstacle'
 const isSel = (s: { kind: string; id: string } | null, kind: string, id: string) => s?.kind === kind && s.id === id
 
-function useInteractive(kind: InteractiveKind, id: string, enabled: boolean) {
+/** Hover, click-to-select, Shift+click-to-add and drag for an object in the scene. */
+export function useInteractive(kind: InteractiveKind, id: string, enabled: boolean) {
   const tool = useStore((s) => s.tool)
-  const selected = useStore((s) => isSel(s.selection, kind, id))
+  const grouped = useStore((s) => s.group.some((g) => isSel(g, kind, id)))
+  const selected = useStore((s) => isSel(s.selection, kind, id)) || grouped
   const hovered = useStore((s) => isSel(s.hover, kind, id))
   const setHover = useStore((s) => s.setHover)
   const select = useStore((s) => s.select)
+  const toggle = useStore((s) => s.toggleSelect)
   const editRoof = useStore((s) => s.editRoof)
   const active = enabled && tool === 'select' && !editRoof
   return {
@@ -37,6 +41,8 @@ function useInteractive(kind: InteractiveKind, id: string, enabled: boolean) {
           onPointerDown: (e: ThreeEvent<PointerEvent>) => {
             if (e.button !== 0) return
             e.stopPropagation()
+            if (e.nativeEvent.shiftKey) return toggle({ kind, id })
+            if (grouped) return startDrag({ kind: 'group', id: '' }, e.nativeEvent.clientX, e.nativeEvent.clientY)
             // Walls only drag once selected, so orbiting over walls still works.
             if (kind !== 'wall' || selected) startDrag({ kind, id }, e.nativeEvent.clientX, e.nativeEvent.clientY)
             select({ kind, id })
@@ -102,6 +108,25 @@ function WallMesh({ wall, openings, view, plan }: { wall: Wall; openings: Openin
     () => wallPieces(wall, openings, view.displayHeight, view.level.height, plan),
     [wall, openings, view.displayHeight, view.level.height, plan],
   )
+  if (wall.open)
+    return (
+      <group position={mid} rotation={[0, -angle, 0]}>
+        <Line
+          points={[[-L / 2, 0.04, 0], [L / 2, 0.04, 0]]}
+          color={selected ? ACCENT : hovered ? '#374151' : '#8b93a0'}
+          lineWidth={2}
+          dashed
+          dashSize={0.18}
+          gapSize={0.12}
+        />
+        {view.active && (
+          <mesh position={[0, 0.05, 0]} {...handlers}>
+            <boxGeometry args={[L, 0.1, 0.3]} />
+            <meshBasicMaterial transparent opacity={0} depthWrite={false} colorWrite={false} />
+          </mesh>
+        )}
+      </group>
+    )
   return (
     <group position={mid} rotation={[0, -angle, 0]}>
       {pieces.map((p, i) => (
@@ -150,13 +175,14 @@ export function OpeningMesh({
   const visTop = Math.min(top, view.displayHeight)
   const h = Math.max(0, visTop - opening.sill)
   const isWindow = opening.kind === 'window'
+  const glass = isWindow || opening.gValue > 0
   const t = wall.thickness
   // Pick box: when the cutaway slices through the opening, reach above the wall's own pick box so
   // clicks from above land on the opening rather than the wall around it.
   const cut = visTop >= view.displayHeight - 1e-3
   const hitH = Math.max(0.2, (cut ? view.displayHeight + 0.06 : visTop) - opening.sill)
   const accent = invalid ? '#dc3c3d' : ACCENT
-  const edge = selected ? ACCENT : hovered ? '#374151' : isWindow ? '#7d9fc4' : '#9a8f7e'
+  const edge = selected ? ACCENT : hovered ? '#374151' : glass ? '#7d9fc4' : '#9a8f7e'
   const mid: [number, number, number] = [(wall.a.x + wall.b.x) / 2, 0, (wall.a.y + wall.b.y) / 2]
   const planY = view.level.height + 0.06
   return (
@@ -166,7 +192,7 @@ export function OpeningMesh({
           <boxGeometry args={[w, h, ghost ? wall.thickness + 0.04 : isWindow ? 0.03 : 0.05]} />
           {ghost ? (
             <meshBasicMaterial color={accent} transparent opacity={0.55} depthWrite={false} depthTest={false} />
-          ) : isWindow ? (
+          ) : glass ? (
             <meshStandardMaterial color="#a9d0f5" transparent opacity={0.45} roughness={0.1} metalness={0.1} depthWrite={false} />
           ) : (
             <meshStandardMaterial color={selected ? '#d6e6fb' : '#e8e0d2'} roughness={0.8} />
@@ -342,6 +368,7 @@ export function RadiatorMesh({
   const y = 0.15 + r.height / 2
   const fins = Math.max(2, Math.round(r.width / 0.12))
   const plan = useStore((s) => s.view === 'plan')
+  const flat = isElectricRadiator(r)
   return (
     <group position={[r.position.x, y, r.position.y]} rotation={[0, -r.angle, 0]}>
       {plan && (
@@ -358,7 +385,7 @@ export function RadiatorMesh({
         </mesh>
       )}
       <mesh castShadow {...handlers}>
-        <boxGeometry args={[r.width, r.height, 0.08]} />
+        <boxGeometry args={[r.width, r.height, flat ? 0.04 : r.kind === 'fan' ? 0.13 : 0.08]} />
         <meshStandardMaterial
           color={color}
           emissive={WARM}
@@ -369,15 +396,33 @@ export function RadiatorMesh({
         />
         {!ghost && <Edges color={selected ? ACCENT : hovered ? '#6b7280' : '#9aa1ab'} />}
       </mesh>
+      {!ghost && r.kind === 'fan' && (
+        // Air outlet along the top of a fan radiator.
+        <mesh position={[0, r.height / 2 + 0.002, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+          <planeGeometry args={[r.width * 0.92, 0.07]} />
+          <meshBasicMaterial color="#6b7280" />
+        </mesh>
+      )}
       {!ghost &&
+        !flat &&
         Array.from({ length: fins }, (_, i) => (
-          <mesh key={i} position={[-r.width / 2 + ((i + 0.5) * r.width) / fins, 0, 0.045]}>
+          <mesh key={i} position={[-r.width / 2 + ((i + 0.5) * r.width) / fins, 0, (r.kind === 'fan' ? 0.065 : 0.04) + 0.005]}>
             <boxGeometry args={[0.012, r.height * 0.92, 0.01]} />
             <meshBasicMaterial color={heat > 0.05 ? '#e2642c' : '#c9ced6'} transparent opacity={0.6} />
           </mesh>
         ))}
     </group>
   )
+}
+
+/** Outer size of each kind of heat source, metres (width, height, depth). */
+export const SOURCE_SIZE: Record<HeatSourceType, [number, number, number]> = {
+  heatpump: [0.6, 1.0, 0.6],
+  groundhp: [0.6, 1.75, 0.65],
+  hybrid: [0.75, 0.9, 0.45],
+  gasboiler: [0.5, 0.85, 0.45],
+  district: [0.45, 0.6, 0.25],
+  electric: [0.4, 0.7, 0.3],
 }
 
 export function HeatSourceMesh({
@@ -392,9 +437,9 @@ export function HeatSourceMesh({
   interactive?: boolean
 }) {
   const { selected, hovered, handlers } = useInteractive('heatSource', src.id, interactive && !ghost)
-  const isHP = src.type === 'heatpump'
-  const size: [number, number, number] = isHP ? [0.6, 1.0, 0.6] : [0.5, 0.85, 0.45]
-  const base = ghost ? ACCENT : isHP ? '#eef1f5' : '#f7f7f8'
+  const size = SOURCE_SIZE[src.type]
+  const hasFan = src.type === 'heatpump' || src.type === 'hybrid'
+  const base = ghost ? ACCENT : hasFan ? '#eef1f5' : '#f7f7f8'
   return (
     <group position={[src.position.x, 0, src.position.y]}>
       <mesh position={[0, size[1] / 2, 0]} castShadow {...handlers}>
@@ -406,6 +451,12 @@ export function HeatSourceMesh({
         <mesh position={[0, size[1] * 0.75, size[2] / 2 + 0.002]}>
           <circleGeometry args={[0.05, 20]} />
           <meshBasicMaterial color={active ? WARM : '#9ca3af'} />
+        </mesh>
+      )}
+      {!ghost && hasFan && (
+        <mesh position={[0, size[1] * 0.4, size[2] / 2 + 0.002]}>
+          <ringGeometry args={[0.12, 0.17, 28]} />
+          <meshBasicMaterial color="#9ca3af" />
         </mesh>
       )}
     </group>
@@ -457,7 +508,7 @@ export function HeatSources() {
     const ys = levelElevation(levels, src.levelId) + 0.03
     const srcVisible = visible.has(src.levelId)
     return radiators
-      .filter((r) => visible.has(r.levelId))
+      .filter((r) => visible.has(r.levelId) && !isElectricRadiator(r))
       .map((r) => {
         const yr = levelElevation(levels, r.levelId) + 0.03
         const pts: [number, number, number][] = []
@@ -490,7 +541,7 @@ export function HeatSources() {
   )
 }
 
-function mix(a: string, b: string, f: number) {
+export function mix(a: string, b: string, f: number) {
   const pa = parseInt(a.slice(1), 16)
   const pb = parseInt(b.slice(1), 16)
   const c = [16, 8, 0].map((s) => Math.round(((pa >> s) & 255) * (1 - f) + ((pb >> s) & 255) * f))

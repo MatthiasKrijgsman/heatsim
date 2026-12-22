@@ -5,16 +5,19 @@ import type { ThreeEvent } from '@react-three/fiber'
 import { create } from 'zustand'
 import { useStore } from '../store/useStore'
 import { normRect, roofShapes, type RoofShape } from '../model/roof'
-import { faceCoords, pvFootprint, pvLayout, roofGeometry, type RoofFace, type V3 } from '../model/roofGeometry'
-import type { PvArray, RoofEndKey, RoofSection } from '../model/types'
-import { makePvArray } from '../model/defaults'
+import { dormerGeometry, faceCoords, facePoint, pvFootprint, pvLayout, roofGeometry, roofWindowFits, type RoofFace, type V3 } from '../model/roofGeometry'
+import type { Dormer, PvArray, RoofEndKey, RoofSection, RoofWindow } from '../model/types'
+import { makeDormer, makePvArray, makeRoofWindow } from '../model/defaults'
 import { planAzimuth } from '../sim/solar'
 import { ACCENT, WALL_STYLES } from '../ui/colors'
 import { startDrag } from './drag'
 import { useLevelViews, useVisibleRoofs } from './display'
 
-/** Where the PV tool would place an array right now (ghost). */
-export const usePvHover = create<{ hover: PvArray | null }>(() => ({ hover: null }))
+/** Something that lies on a roof face. */
+type RoofItem = { kind: 'pv'; item: PvArray } | { kind: 'roofWindow'; item: RoofWindow } | { kind: 'dormer'; item: Dormer }
+
+/** What the roof tools would place right now (ghost). */
+export const useRoofHover = create<{ hover: RoofItem | null }>(() => ({ hover: null }))
 
 /** Fan-triangulated convex polygons → one geometry. */
 function polysGeometry(polys: V3[][]): THREE.BufferGeometry {
@@ -31,7 +34,7 @@ export function Roof() {
   const house = useStore((s) => s.house)
   const visible = useVisibleRoofs()
   const shapes = useMemo(() => roofShapes(house), [house])
-  const ghost = usePvHover((s) => s.hover)
+  const ghost = useRoofHover((s) => s.hover)
   return (
     <group>
       {shapes
@@ -39,7 +42,7 @@ export function Roof() {
         .map((sh) => (
           <RoofSectionMesh key={sh.id} shape={sh} />
         ))}
-      {ghost && <PvGhost array={ghost} />}
+      {ghost && <RoofItemGhost ghost={ghost} />}
     </group>
   )
 }
@@ -87,9 +90,10 @@ export function RoofSectionMesh({ shape, ghost = false }: { shape: RoofShape; gh
   const section = useStore((s) => s.house.roofs.find((r) => r.id === shape.id))
   const arrays = useStore((s) => s.house.pvArrays)
   const northAngle = useStore((s) => s.house.simulation.northAngle)
-  const addPv = useStore((s) => s.addPv)
+  const roofWindows = useStore((s) => s.house.roofWindows)
+  const dormers = useStore((s) => s.house.dormers)
   const selecting = editRoof && tool === 'select' && !ghost
-  const placing = editRoof && tool === 'pv' && !ghost
+  const placing = editRoof && (tool === 'pv' || tool === 'roofWindow' || tool === 'dormer') && !ghost
 
   const faceHandlers = (f: RoofFace) => {
     if (selecting)
@@ -112,25 +116,39 @@ export function RoofSectionMesh({ shape, ghost = false }: { shape: RoofShape; gh
         onClick: (e: ThreeEvent<MouseEvent>) => e.stopPropagation(),
       }
     if (placing) {
-      // PV tool: a ghost array follows the pointer over this face; click to place it.
-      const proposal = (e: ThreeEvent<PointerEvent | MouseEvent>): PvArray => {
+      // A ghost follows the pointer over this face; click to place it.
+      const proposal = (e: ThreeEvent<PointerEvent | MouseEvent>): RoofItem | null => {
         const [u, v] = faceCoords(f, [e.point.x, e.point.y, e.point.z])
+        if (tool === 'roofWindow') {
+          if (f.flat) return null
+          const w = makeRoofWindow(shape.id, f.index, 0, 0)
+          return { kind: 'roofWindow', item: { ...w, u: u - w.width / 2, v: v - w.height / 2 } }
+        }
+        if (tool === 'dormer') {
+          const d = makeDormer(shape.id, f.index, 0, 0)
+          const item = { ...d, u: u - d.width / 2, v }
+          return dormerGeometry(item, f) ? { kind: 'dormer', item } : null
+        }
         const base = makePvArray(shape.id, f.index, 0, 0)
         if (f.flat) base.flatFacing = bestFlatFacing(f, northAngle)
         const fp = pvFootprint(base, f.flat)
-        return { ...base, u: u - fp.du / 2, v: v - fp.dv / 2 }
+        return { kind: 'pv', item: { ...base, u: u - fp.du / 2, v: v - fp.dv / 2 } }
       }
       return {
         onPointerMove: (e: ThreeEvent<PointerEvent>) => {
           e.stopPropagation()
-          usePvHover.setState({ hover: proposal(e) })
+          useRoofHover.setState({ hover: proposal(e) })
         },
-        onPointerOut: () => usePvHover.setState({ hover: null }),
+        onPointerOut: () => useRoofHover.setState({ hover: null }),
         onClick: (e: ThreeEvent<MouseEvent>) => {
           e.stopPropagation()
           if (e.delta > 5) return
-          usePvHover.setState({ hover: null })
-          addPv(proposal(e))
+          useRoofHover.setState({ hover: null })
+          const p = proposal(e)
+          const st = useStore.getState()
+          if (p?.kind === 'pv') st.addPv(p.item)
+          else if (p?.kind === 'roofWindow' && roofWindowFits(p.item, f)) st.addRoofWindow(p.item)
+          else if (p?.kind === 'dormer' && dormerGeometry(p.item, f)?.fits) st.addDormer(p.item)
         },
       }
     }
@@ -172,6 +190,9 @@ export function RoofSectionMesh({ shape, ghost = false }: { shape: RoofShape; gh
         arrays
           .filter((a) => a.roofId === shape.id && geo.faces[a.face])
           .map((a) => <PvArrayMesh key={a.id} array={a} face={geo.faces[a.face]} />)}
+      {!ghost &&
+        roofWindows.filter((w) => w.roofId === shape.id && geo.faces[w.face]).map((w) => <RoofWindowMesh key={w.id} w={w} face={geo.faces[w.face]} />)}
+      {!ghost && dormers.filter((d) => d.roofId === shape.id && geo.faces[d.face]).map((d) => <DormerMesh key={d.id} d={d} face={geo.faces[d.face]} />)}
       {selected && section && editRoof && !ghost && <CornerHandles section={section} y={shape.baseY} />}
     </group>
   )
@@ -313,11 +334,12 @@ function PvModules({ array, face, ghost = false, selected = false, hovered = fal
   )
 }
 
-function PvArrayMesh({ array, face }: { array: PvArray; face: RoofFace }) {
+/** Select and drag for panels, roof windows and dormers while the roof is being edited. */
+function useOnRoof(kind: RoofItem['kind'], id: string) {
   const editRoof = useStore((s) => s.editRoof)
   const tool = useStore((s) => s.tool)
-  const selected = useStore((s) => s.selection?.kind === 'pv' && s.selection.id === array.id)
-  const hovered = useStore((s) => s.hover?.kind === 'pv' && s.hover.id === array.id)
+  const selected = useStore((s) => s.selection?.kind === kind && s.selection.id === id)
+  const hovered = useStore((s) => s.hover?.kind === kind && s.hover.id === id)
   const select = useStore((s) => s.select)
   const setHover = useStore((s) => s.setHover)
   const interactive = editRoof && tool === 'select'
@@ -325,7 +347,7 @@ function PvArrayMesh({ array, face }: { array: PvArray; face: RoofFace }) {
     ? {
         onPointerOver: (e: ThreeEvent<PointerEvent>) => {
           e.stopPropagation()
-          setHover({ kind: 'pv', id: array.id })
+          setHover({ kind, id })
           document.body.style.cursor = 'grab'
         },
         onPointerOut: () => {
@@ -335,23 +357,100 @@ function PvArrayMesh({ array, face }: { array: PvArray; face: RoofFace }) {
         onPointerDown: (e: ThreeEvent<PointerEvent>) => {
           if (e.button !== 0) return
           e.stopPropagation()
-          startDrag({ kind: 'pv', id: array.id }, e.nativeEvent.clientX, e.nativeEvent.clientY)
-          select({ kind: 'pv', id: array.id })
+          startDrag({ kind, id }, e.nativeEvent.clientX, e.nativeEvent.clientY)
+          select({ kind, id })
         },
         onClick: (e: ThreeEvent<MouseEvent>) => e.stopPropagation(),
       }
     : {}
-  return <PvModules array={array} face={face} selected={selected} hovered={hovered} handlers={handlers} />
+  return { selected, hovered, handlers }
 }
 
-function PvGhost({ array }: { array: PvArray }) {
+function PvArrayMesh({ array, face }: { array: PvArray; face: RoofFace }) {
+  return <PvModules array={array} face={face} {...useOnRoof('pv', array.id)} />
+}
+
+/* ---------------- roof windows and dormers ---------------- */
+
+const GLASS = '#a9d0f5'
+
+/** Geometry that is thrown away again when it changes. */
+function usePolys(make: () => V3[][], deps: unknown[]) {
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const g = useMemo(() => polysGeometry(make()), deps)
+  useEffect(() => () => g.dispose(), [g])
+  return g
+}
+
+function RoofWindowMesh({ w, face, ghost = false }: { w: RoofWindow; face: RoofFace; ghost?: boolean }) {
+  const { selected, hovered, handlers } = useOnRoof('roofWindow', w.id)
+  const quad = (inset: number, lift: number): V3[] => [
+    facePoint(face, w.u + inset, w.v + inset, lift),
+    facePoint(face, w.u + w.width - inset, w.v + inset, lift),
+    facePoint(face, w.u + w.width - inset, w.v + w.height - inset, lift),
+    facePoint(face, w.u + inset, w.v + w.height - inset, lift),
+  ]
+  const frame = usePolys(() => [quad(0, 0.05)], [w, face])
+  const pane = usePolys(() => [quad(0.07, 0.07)], [w, face])
+  const color = roofWindowFits(w, face) ? ACCENT : '#dc3c3d'
+  return (
+    <group>
+      <mesh geometry={frame} {...(ghost ? {} : handlers)}>
+        <meshStandardMaterial color={ghost ? color : selected ? '#9fbfe9' : hovered ? '#6b7280' : '#4b5563'} side={THREE.DoubleSide} transparent={ghost} opacity={ghost ? 0.6 : 1} />
+        <Edges color={ghost ? color : selected ? ACCENT : '#374151'} />
+      </mesh>
+      {!ghost && (
+        <mesh geometry={pane}>
+          <meshStandardMaterial color={GLASS} side={THREE.DoubleSide} roughness={0.1} metalness={0.1} />
+        </mesh>
+      )}
+    </group>
+  )
+}
+
+function DormerMesh({ d, face, ghost = false }: { d: Dormer; face: RoofFace; ghost?: boolean }) {
+  const { selected, hovered, handlers } = useOnRoof('dormer', d.id)
+  const g = useMemo(() => dormerGeometry(d, face), [d, face])
+  const body = usePolys(() => (g ? [g.front, ...g.cheeks] : []), [g])
+  const roof = usePolys(() => (g ? [g.roof] : []), [g])
+  const glass = usePolys(() => (g ? [g.glass] : []), [g])
+  if (!g) return null
+  const color = g.fits ? ACCENT : '#dc3c3d'
+  const mat = (c: string) => (
+    <meshStandardMaterial color={ghost ? color : c} side={THREE.DoubleSide} flatShading roughness={0.85} transparent={ghost} opacity={ghost ? 0.45 : 1} depthWrite={!ghost} />
+  )
+  const h = ghost ? {} : handlers
+  return (
+    <group>
+      <mesh geometry={body} castShadow={!ghost} {...h}>
+        {mat(selected ? '#cfe2fb' : hovered ? '#eef2f7' : '#fbfbfc')}
+        <Edges threshold={15} color={ghost ? color : selected ? ACCENT : '#a3aab5'} />
+      </mesh>
+      <mesh geometry={roof} castShadow={!ghost} {...h}>
+        {mat(selected ? '#9fbfe9' : '#7f8896')}
+        <Edges color={ghost ? color : selected ? ACCENT : '#5f6773'} />
+      </mesh>
+      {!ghost && d.glazing > 0 && (
+        <mesh geometry={glass}>
+          <meshStandardMaterial color={GLASS} side={THREE.DoubleSide} roughness={0.1} metalness={0.1} />
+          <Edges color="#7d9fc4" />
+        </mesh>
+      )}
+    </group>
+  )
+}
+
+function RoofItemGhost({ ghost }: { ghost: RoofItem }) {
   const house = useStore((s) => s.house)
+  const { roofId, face: index } = ghost.item
   const face = useMemo(() => {
-    const sh = roofShapes(house).find((r) => r.id === array.roofId)
-    return sh ? roofGeometry(sh).faces[array.face] : undefined
-  }, [house, array.roofId, array.face])
+    const sh = roofShapes(house).find((r) => r.id === roofId)
+    return sh ? roofGeometry(sh).faces[index] : undefined
+  }, [house, roofId, index])
   if (!face) return null
-  return <PvModules array={array} face={face} ghost />
+  if (ghost.kind === 'pv') return <PvModules array={ghost.item} face={face} ghost />
+  if (ghost.kind === 'roofWindow') return <RoofWindowMesh w={ghost.item} face={face} ghost />
+  return <DormerMesh d={ghost.item} face={face} ghost />
 }
 
 /** Drag handles on the four corners of a selected roof section (resize, opposite corner fixed). */

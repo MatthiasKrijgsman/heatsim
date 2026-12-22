@@ -1,7 +1,8 @@
-import type { Boundary, House, Opening, UnderfloorSettings, Vec2 } from '../model/types'
+import type { Boundary, House, Opening, RoomType, RoomVentilation, UnderfloorSettings, Vec2 } from '../model/types'
+import { OPEN_DIVISION_U, ROOM_TYPES } from '../model/defaults'
 import { distToSegmentSq, leftNormal, openingSpan, pointOnWall, wallLength } from '../model/geometry'
 import { roofShapes } from '../model/roof'
-import { roofGeometry } from '../model/roofGeometry'
+import { dormerGeometry, faceOutward, facePoint, roofGeometry } from '../model/roofGeometry'
 
 /**
  * Room detection. Each level's walls are rasterised onto a fine grid (shared
@@ -38,7 +39,7 @@ export interface Contact {
   boundary: Boundary
   /** the wall this surface belongs to */
   wallId: string
-  /** windows: solar energy transmittance and plan-space direction the glass faces (towards outside) */
+  /** glass: solar energy transmittance and plan-space direction the glass faces (towards outside) */
   gValue?: number
   outward?: Vec2
 }
@@ -50,6 +51,24 @@ export interface RoomNeighbor {
   /** W/K */
   ua: number
   vertical: boolean
+  /** W/K of warm air rising through a stairwell or open ceiling between the two (`below`: the other room is the lower one) */
+  stack?: number
+  below?: boolean
+}
+
+/** Glass above the walls: roof windows, dormer fronts and glass roofs. */
+export interface RoofGlass {
+  id: string
+  area: number
+  uValue: number
+  gValue: number
+  /** from horizontal, radians */
+  tilt: number
+  outward: Vec2
+  /** world position of its centre: plan x, plan y, height */
+  at: [number, number, number]
+  shading: number
+  autoScreen: boolean
 }
 
 export interface Room {
@@ -82,7 +101,23 @@ export interface Room {
   /** underfloor heating, when enabled for this room */
   ufh?: UnderfloorSettings
   neighbors: RoomNeighbor[]
+  /** walls with this room on one side */
+  wallIds: string[]
   radiatorIds: string[]
+  deviceIds: string[]
+  type?: RoomType
+  /** false: left to float, not judged on comfort */
+  heated: boolean
+  /** multiplies the house's internal gains */
+  gainFactor: number
+  comfortHours?: boolean[]
+  vent?: RoomVentilation
+  glassRoof: boolean
+  roofGlass: RoofGlass[]
+  /** roof surface replaced by windows and dormers, m² */
+  roofCut: number
+  /** walls and roof of dormers, W/K */
+  dormerUA: number
 }
 
 export interface ZoneModel {
@@ -240,11 +275,14 @@ export function detectZones(house: House): ZoneModel {
       const bj = (best - bi) / nx
       const label = { x: minX + (bi + 0.5) * cell, y: minY + (bj + 0.5) * cell }
       const area = count * cell * cell
+      // Slivers can sit so close together that they would share a key.
+      let key = `room_${levelIdx}_${Math.round(label.x * 2)}_${Math.round(label.y * 2)}`
+      while (rooms.some((r) => r.key === key)) key += '_'
       rooms.push({
         index: id - 1,
         levelId: level.id,
         levelIndex: levelIdx,
-        key: `room_${levelIdx}_${Math.round(label.x * 2)}_${Math.round(label.y * 2)}`,
+        key,
         name: '',
         setpoint: s.setpoint,
         area,
@@ -259,7 +297,15 @@ export function detectZones(house: House): ZoneModel {
         gables: [],
         isTop: levelIdx === levels.length - 1,
         neighbors: [],
+        wallIds: [],
         radiatorIds: [],
+        deviceIds: [],
+        heated: true,
+        gainFactor: 1,
+        glassRoof: false,
+        roofGlass: [],
+        roofCut: 0,
+        dormerUA: 0,
       })
     }
   })
@@ -275,7 +321,15 @@ export function detectZones(house: House): ZoneModel {
     room.tagId = tag.id
     room.key = tag.id
     room.name = tag.name
+    const type = tag.type && ROOM_TYPES[tag.type]
     if (tag.setpoint !== undefined) room.setpoint = tag.setpoint
+    else if (type?.setpoint !== undefined) room.setpoint = type.setpoint
+    room.type = tag.type
+    room.heated = tag.heated ?? type?.heated ?? true
+    room.gainFactor = type?.gains ?? 1
+    room.comfortHours = tag.comfortHours
+    room.vent = tag.vent
+    room.glassRoof = !!tag.glassRoof
     if (tag.ufh?.enabled) room.ufh = tag.ufh
   }
   let unnamed = 0
@@ -300,6 +354,8 @@ export function detectZones(house: House): ZoneModel {
     openingsByWall.set(o.wallId, list)
   }
   const heights = new Map(levels.map((l) => [l.id, l.height]))
+  const basements = new Set(levels.filter((l) => l.basement).map((l) => l.id))
+  const boundaryOf = (w: { levelId: string; exposure: Boundary }): Boundary => (w.exposure === 'outside' && basements.has(w.levelId) ? 'ground' : w.exposure)
 
   for (const w of walls) {
     const L = wallLength(w)
@@ -316,14 +372,15 @@ export function detectZones(house: House): ZoneModel {
     for (let k = 0; k < samples; k++) {
       const [za, zb] = sides(pointOnWall(w, ((k + 0.5) / samples) * L))
       if (za < 0 || zb < 0 || za === zb) continue
+      for (const z of [za, zb]) if (z >= 1 && !rooms[z - 1].wallIds.includes(w.id)) rooms[z - 1].wallIds.push(w.id)
       const area = dl * h
       if (za === OUTSIDE || zb === OUTSIDE) {
         const room = (za === OUTSIDE ? zb : za) - 1
         const key = `${room}|${w.id}`
-        const c = ext.get(key) ?? { room, id: w.id, wallId: w.id, kind: 'wall' as const, area: 0, uValue: w.uValue, boundary: w.exposure }
+        const c = ext.get(key) ?? { room, id: w.id, wallId: w.id, kind: 'wall' as const, area: 0, uValue: w.open ? 6 : w.uValue, boundary: boundaryOf(w) }
         c.area += area
         ext.set(key, c)
-      } else link(za - 1, zb - 1, area, area * w.uValue, false)
+      } else link(za - 1, zb - 1, area, area * (w.open ? OPEN_DIVISION_U : w.uValue), false)
     }
 
     // Openings replace part of the wall they sit in.
@@ -348,7 +405,7 @@ export function detectZones(house: House): ZoneModel {
           uValue: o.uValue,
           gValue: o.gValue,
           outward,
-          boundary: w.exposure,
+          boundary: boundaryOf(w),
         })
       } else link(za - 1, zb - 1, 0, area * (o.uValue - w.uValue), false)
     }
@@ -373,7 +430,11 @@ export function detectZones(house: House): ZoneModel {
       if (z < 1) continue
       const room = rooms[z - 1]
       if (!below) room.groundArea += cellArea
-      else if (below[k] === OUTSIDE || below[k] === VOID) room.exposedFloorArea += cellArea
+      else if (below[k] === OUTSIDE || below[k] === VOID) {
+        // Beside a smaller basement the floor lies on soil, not above air.
+        if (levels[li - 1].basement) room.groundArea += cellArea
+        else room.exposedFloorArea += cellArea
+      }
       else if (below[k] >= 1) link(z - 1, below[k] - 1, cellArea, cellArea * house.building.interFloorU, true)
       if (!above || above[k] === OUTSIDE || above[k] === VOID) {
         room.roofArea += cellArea
@@ -403,6 +464,35 @@ export function detectZones(house: House): ZoneModel {
     if (c.ua === 0 && c.area === 0) continue
     rooms[c.room].neighbors.push({ room: c.other, area: c.area, ua: c.ua, vertical: c.vertical })
     rooms[c.other].neighbors.push({ room: c.room, area: c.area, ua: c.ua, vertical: c.vertical })
+  }
+
+  // Stairwells and open ceilings: warm air from the lower room rises into the upper one.
+  for (const s of house.stairwells ?? []) {
+    const li = levels.findIndex((l) => l.id === s.levelId)
+    const upper = levels[li + 1]
+    if (li < 0 || !upper) continue
+    const pairs = new Map<string, { a: number; b: number; cells: number }>()
+    for (let y = s.y0 + cell / 2; y < s.y1; y += cell)
+      for (let x = s.x0 + cell / 2; x < s.x1; x += cell) {
+        const a = zoneAt(model, s.levelId, { x, y })
+        const b = zoneAt(model, upper.id, { x, y })
+        if (a < 1 || b < 1) continue
+        const p = pairs.get(`${a}|${b}`) ?? { a: a - 1, b: b - 1, cells: 0 }
+        p.cells++
+        pairs.set(`${a}|${b}`, p)
+      }
+    for (const p of pairs.values()) {
+      const area = p.cells * cellArea
+      const stack = area * STACK_UA
+      rooms[p.a].neighbors.push({ room: p.b, area, ua: 0, vertical: true, stack, below: false })
+      rooms[p.b].neighbors.push({ room: p.a, area, ua: 0, vertical: true, stack, below: true })
+      if (s.kind === 'open') rooms[p.b].area = Math.max(0.5, rooms[p.b].area - area)
+    }
+  }
+
+  for (const d of house.devices ?? []) {
+    const z = zoneAt(model, d.levelId, d.position)
+    if (z >= 1) rooms[z - 1].deviceIds.push(d.id)
   }
 
   for (const r of house.radiators) {
@@ -440,5 +530,46 @@ export function detectZones(house: House): ZoneModel {
     if (r.roofArea > 0) r.roofFactor = 1 + extra / r.roofArea
   }
 
+  // Roof windows and dormers belong to the room under them, where the roof itself is the insulated shell.
+  const geos = new Map(shapes.map((sh) => [sh.id, { sh, geo: roofGeometry(sh) }]))
+  const under = (roofId: string, x: number, y: number) => {
+    const g = geos.get(roofId)
+    if (!g || (g.sh.type !== 'flat' && g.sh.insulation !== 'slope')) return null
+    const z = zoneAt(model, g.sh.levelId, { x, y })
+    return z >= 1 ? rooms[z - 1] : null
+  }
+  for (const w of house.roofWindows ?? []) {
+    const f = geos.get(w.roofId)?.geo.faces[w.face]
+    if (!f) continue
+    const c = facePoint(f, w.u + w.width / 2, w.v + w.height / 2)
+    const room = under(w.roofId, c[0], c[2])
+    if (!room) continue
+    const area = w.width * w.height
+    room.roofCut += area
+    room.roofGlass.push({ id: w.id, area, uValue: w.uValue, gValue: w.gValue, tilt: f.tilt, outward: faceOutward(f), at: [c[0], c[2], c[1]], shading: w.shading, autoScreen: !!w.autoScreen })
+  }
+  for (const d of house.dormers ?? []) {
+    const f = geos.get(d.roofId)?.geo.faces[d.face]
+    const g = f && dormerGeometry(d, f)
+    if (!f || !g) continue
+    const c = facePoint(f, d.u + d.width / 2, d.v + (g.cutArea / d.width) / 2)
+    const room = under(d.roofId, c[0], c[2])
+    if (!room) continue
+    const glass = g.frontArea * d.glazing
+    room.volume += g.volume
+    room.roofCut += g.cutArea
+    room.dormerUA += (g.frontArea - glass + g.cheekArea + g.roofArea) * d.uValue
+    room.roofGlass.push({ id: d.id, area: glass, uValue: d.windowU, gValue: d.gValue, tilt: Math.PI / 2, outward: g.outward, at: [c[0], c[2], c[1]], shading: 0, autoScreen: false })
+  }
+  for (const r of rooms) {
+    if (!r.glassRoof || r.roofArea <= 0) continue
+    const top = levels.slice(0, r.levelIndex + 1).reduce((a, l) => a + l.height, 0)
+    r.roofGlass.push({ id: `${r.key}:glassroof`, area: r.roofArea, uValue: 1.6, gValue: 0.45, tilt: 0.17, outward: { x: 0, y: 0 }, at: [r.label.x, r.label.y, top], shading: 0, autoScreen: false })
+    r.roofCut += r.roofArea * r.roofFactor
+  }
+
   return model
 }
+
+/** Heat carried by warm air rising through one square metre of open ceiling, W/K. */
+const STACK_UA = 60

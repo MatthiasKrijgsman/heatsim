@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { create } from 'zustand'
 import type { House } from '../model/types'
 import type { AnnualResult } from '../sim/annual'
+import type { AnnualReply } from '../sim/annual.worker'
 import { useStore } from './useStore'
 
 interface AnnualState {
@@ -14,6 +15,10 @@ interface AnnualState {
 
 export const useAnnualStore = create<AnnualState>(() => ({ status: 'idle', result: null, error: null, house: null }))
 
+/** The house without its traced plan images, which the simulation has no use for. */
+export const withoutImages = (h: House): House =>
+  h.levels.some((l) => l.underlay) ? { ...h, levels: h.levels.map(({ underlay: _drop, ...l }) => l) } : h
+
 let worker: Worker | null = null
 let nextId = 0
 let latestId = 0
@@ -23,12 +28,13 @@ function run(house: House) {
   const id = ++nextId
   latestId = id
   useAnnualStore.setState({ status: 'running', error: null })
-  worker.onmessage = (e: MessageEvent<{ id: number; result?: AnnualResult | null; error?: string }>) => {
-    if (e.data.id !== latestId) return // a newer run is on its way
-    if (e.data.error) useAnnualStore.setState({ status: 'error', error: e.data.error })
-    else useAnnualStore.setState({ status: 'done', result: e.data.result ?? null, house })
+  worker.onmessage = (e: MessageEvent<AnnualReply>) => {
+    const r = e.data
+    if (r.id !== latestId) return // a newer run is on its way
+    if (r.kind === 'error') useAnnualStore.setState({ status: 'error', error: r.error })
+    else if (r.kind === 'annual') useAnnualStore.setState({ status: 'done', result: r.result, house })
   }
-  worker.postMessage({ id, house })
+  worker.postMessage({ id, kind: 'annual', house: withoutImages(house) })
 }
 
 /**

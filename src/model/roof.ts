@@ -1,5 +1,5 @@
 import type { House, RoofSection, RoofSettings, Vec2, Wall } from './types'
-import { levelElevation, uid } from './geometry'
+import { levelElevation, projectOnSegment, uid } from './geometry'
 
 /**
  * Roofs are drawn as rectangular sections, each sitting on a floor. A
@@ -26,6 +26,9 @@ export interface RoofShape {
   length: number
   /** ridge height above the eaves line, metres */
   rise: number
+  /** mansard: height and inset of the break between the steep and the shallow slope, metres */
+  breakRise: number
+  breakIn: number
   /** sloped area / plan area */
   slopeFactor: number
   /** average extra room height gained under the slopes (heated attic), metres */
@@ -33,6 +36,9 @@ export interface RoofShape {
   /** gable triangles (gable), side triangles + tall wall (shed): extra exterior wall area, m² */
   endWallArea: number
 }
+
+/** Slope of a mansard roof's lower part, radians. */
+export const MANSARD_STEEP = (70 * Math.PI) / 180
 
 /** Rectangle normalised so x0 < x1 and y0 < y1. */
 export function normRect(s: Pick<RoofSection, 'x0' | 'y0' | 'x1' | 'y1'>) {
@@ -60,6 +66,9 @@ export function sectionShape(house: House, s: RoofSection): RoofShape | null {
   let rise = 0
   let avgExtraHeight = 0
   let endWallArea = 0
+  let slopeFactor = 1 / Math.cos(pitch)
+  let breakRise = 0
+  let breakIn = 0
   if (s.type === 'gable') {
     rise = (span / 2) * t
     avgExtraHeight = rise / 2
@@ -68,6 +77,17 @@ export function sectionShape(house: House, s: RoofSection): RoofShape | null {
     rise = span * t
     avgExtraHeight = rise / 2
     endWallArea = span * rise + length * rise // two triangles + the tall wall
+  } else if (s.type === 'mansard') {
+    // Steep lower slopes up to a break, then the set pitch up to the ridge.
+    const steep = Math.tan(MANSARD_STEEP)
+    breakRise = Math.min(2.3, span * 0.3 * steep)
+    breakIn = breakRise / steep
+    const inner = span / 2 - breakIn
+    rise = breakRise + inner * t
+    const section = 2 * (breakIn * breakRise * 0.5 + inner * breakRise + inner * inner * t * 0.5)
+    avgExtraHeight = section / span
+    endWallArea = 2 * section
+    slopeFactor = (2 * (breakIn / Math.cos(MANSARD_STEEP) + inner / Math.cos(pitch))) / span
   } else if (s.type === 'hip') {
     const short = Math.min(dx, dy)
     const long = Math.max(dx, dy)
@@ -90,7 +110,9 @@ export function sectionShape(house: House, s: RoofSection): RoofShape | null {
     span,
     length,
     rise,
-    slopeFactor: 1 / Math.cos(pitch),
+    breakRise,
+    breakIn,
+    slopeFactor,
     avgExtraHeight,
     endWallArea,
   }
@@ -117,7 +139,7 @@ export function eavesOverWall(roof: RoofShape, wall: Wall): boolean {
   const dx = Math.abs(wall.b.x - wall.a.x)
   const dy = Math.abs(wall.b.y - wall.a.y)
   const alongX = dx >= dy
-  if ((roof.type === 'gable' || roof.type === 'shed') && alongX !== roof.ridgeAlongX) return false
+  if ((roof.type === 'gable' || roof.type === 'shed' || roof.type === 'mansard') && alongX !== roof.ridgeAlongX) return false
   const tol = wall.thickness / 2 + 0.25
   const mid = { x: (wall.a.x + wall.b.x) / 2, y: (wall.a.y + wall.b.y) / 2 }
   if (alongX) {
@@ -157,4 +179,82 @@ export function sectionOverLevel(house: Pick<House, 'walls'>, levelId: string, d
   const xs = walls.flatMap((w) => [w.a.x, w.b.x])
   const ys = walls.flatMap((w) => [w.a.y, w.b.y])
   return { ...makeRoofSection(levelId, { x: Math.min(...xs), y: Math.min(...ys) }, { x: Math.max(...xs), y: Math.max(...ys) }, defaults), type: defaults.type }
+}
+
+/**
+ * Roof sections that together cover a floor's outline. Right-angled outlines
+ * (L, T and U shapes) are split into overlapping rectangles, so sections of
+ * the same pitch meet in proper valleys. Slanted walls are covered by the
+ * bounding rectangle.
+ */
+export function fitRoof(house: House, levelId: string): RoofSection[] {
+  const walls = house.walls.filter((w) => w.levelId === levelId && !w.open)
+  const defaults = house.building.roof
+  const whole = sectionOverLevel(house, levelId, defaults)
+  if (!whole) return []
+  if (whole.type === 'flat') whole.type = 'gable'
+  if (walls.some((w) => Math.abs(w.a.x - w.b.x) > 0.01 && Math.abs(w.a.y - w.b.y) > 0.01)) return [whole]
+  const uniq = (v: number[]) => [...new Set(v.map((x) => Math.round(x * 1000) / 1000))].sort((a, b) => a - b)
+  const xs = uniq(walls.flatMap((w) => [w.a.x, w.b.x]))
+  const ys = uniq(walls.flatMap((w) => [w.a.y, w.b.y]))
+  const nx = xs.length - 1
+  const ny = ys.length - 1
+  if (nx < 1 || ny < 1 || nx * ny > 900) return [whole]
+  // Flood the outside through cell borders that carry no wall.
+  const blocked = (x0: number, y0: number, x1: number, y1: number) => {
+    const mx = (x0 + x1) / 2
+    const my = (y0 + y1) / 2
+    return walls.some((w) => projectOnSegment({ x: mx, y: my }, w.a, w.b).distance < 0.02)
+  }
+  const outside = new Uint8Array(nx * ny)
+  const stack: [number, number][] = []
+  const visit = (i: number, j: number) => {
+    if (i >= 0 && j >= 0 && i < nx && j < ny && !outside[j * nx + i]) {
+      outside[j * nx + i] = 1
+      stack.push([i, j])
+    }
+  }
+  for (let i = 0; i < nx; i++) {
+    if (!blocked(xs[i], ys[0], xs[i + 1], ys[0])) visit(i, 0)
+    if (!blocked(xs[i], ys[ny], xs[i + 1], ys[ny])) visit(i, ny - 1)
+  }
+  for (let j = 0; j < ny; j++) {
+    if (!blocked(xs[0], ys[j], xs[0], ys[j + 1])) visit(0, j)
+    if (!blocked(xs[nx], ys[j], xs[nx], ys[j + 1])) visit(nx - 1, j)
+  }
+  while (stack.length) {
+    const [i, j] = stack.pop()!
+    if (!blocked(xs[i], ys[j], xs[i], ys[j + 1])) visit(i - 1, j)
+    if (!blocked(xs[i + 1], ys[j], xs[i + 1], ys[j + 1])) visit(i + 1, j)
+    if (!blocked(xs[i], ys[j], xs[i + 1], ys[j])) visit(i, j - 1)
+    if (!blocked(xs[i], ys[j + 1], xs[i + 1], ys[j + 1])) visit(i, j + 1)
+  }
+  const inside = (i: number, j: number) => !outside[j * nx + i]
+  // Largest rectangles first, until every inside cell is covered.
+  const covered = new Uint8Array(nx * ny)
+  const out: RoofSection[] = []
+  for (;;) {
+    let best: { i0: number; j0: number; i1: number; j1: number; score: number } | null = null
+    for (let j0 = 0; j0 < ny; j0++)
+      for (let i0 = 0; i0 < nx; i0++) {
+        let maxI = nx
+        for (let j1 = j0; j1 < ny; j1++) {
+          let i = i0
+          while (i < maxI && inside(i, j1)) i++
+          maxI = i
+          if (maxI === i0) break
+          const area = (xs[maxI] - xs[i0]) * (ys[j1 + 1] - ys[j0])
+          let fresh = 0
+          for (let b = j0; b <= j1; b++) for (let a = i0; a < maxI; a++) if (!covered[b * nx + a]) fresh++
+          if (fresh && (!best || area > best.score)) best = { i0, j0, i1: maxI, j1: j1 + 1, score: area }
+        }
+      }
+    if (!best || out.length > 12) break
+    for (let b = best.j0; b < best.j1; b++) for (let a = best.i0; a < best.i1; a++) covered[b * nx + a] = 1
+    out.push({
+      ...makeRoofSection(levelId, { x: xs[best.i0], y: ys[best.j0] }, { x: xs[best.i1], y: ys[best.j1] }, defaults),
+      ridge: 'auto',
+    })
+  }
+  return out.length ? out : [whole]
 }

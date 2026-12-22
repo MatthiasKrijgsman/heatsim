@@ -1,21 +1,24 @@
-import type { BuildingSettings, HeatSource, Radiator, UnderfloorSettings } from '../model/types'
-import { FLOOR_COVERINGS } from '../model/defaults'
+import type { BuildingSettings, HeatSource, Radiator, RoomVentilation, UnderfloorSettings } from '../model/types'
+import { FLOOR_COVERINGS, isElectricRadiator, usesHeatPump } from '../model/defaults'
 
 /** Volumetric heat capacity of air in Wh/(m³·K). */
 export const AIR_WH_PER_M3K = 0.34
 
 /** Radiator exponent (EN 442 typical panel radiator). */
 const RADIATOR_N = 1.3
+/** Fans make output almost proportional to the temperature difference. */
+const FAN_RADIATOR_N = 1.05
 
 /**
  * Radiator heat output (W) for a given flow temperature and room temperature.
  * Uses the arithmetic mean water temperature: Q = Qnom · (ΔT / 50)^n.
  */
 export function radiatorOutput(r: Radiator, flowTemp: number, systemDeltaT: number, roomTemp: number): number {
+  if (isElectricRadiator(r)) return r.ratedOutput
   const mean = flowTemp - systemDeltaT / 2
   const dT = mean - roomTemp
   if (dT <= 0) return 0
-  return r.ratedOutput * Math.pow(dT / 50, RADIATOR_N)
+  return r.ratedOutput * Math.pow(dT / 50, r.kind === 'fan' ? FAN_RADIATOR_N : RADIATOR_N)
 }
 
 /** Flow temperature from the heat source's control strategy. */
@@ -29,15 +32,20 @@ export function flowTemperature(src: HeatSource, outsideTemp: number, setpoint: 
 }
 
 /** Heat pump COP from a fraction of the Carnot limit with realistic approach temperatures. */
+/** Water returning from a ground loop stays near this temperature all year, °C. */
+export const GROUND_LOOP_TEMP = 9
+
 export function heatPumpCOP(src: HeatSource, flowTemp: number, outsideTemp: number): number {
+  const source = src.type === 'groundhp' ? GROUND_LOOP_TEMP : outsideTemp
   const tCond = flowTemp + 3 + 273.15
-  const tEvap = outsideTemp - 6 + 273.15
+  const tEvap = source - 6 + 273.15
   const carnot = tCond / Math.max(5, tCond - tEvap)
   return Math.max(1, Math.min(7, carnot * src.carnotEfficiency))
 }
 
 /** Heat pump capacity falls as outside temperature drops (rated at A7). */
 export function heatPumpCapacity(src: HeatSource, outsideTemp: number): number {
+  if (src.type === 'groundhp') return src.capacity
   const factor = Math.max(0.55, Math.min(1.15, 1 + 0.018 * (outsideTemp - 7)))
   return src.capacity * factor
 }
@@ -53,18 +61,73 @@ export function boilerEfficiency(src: HeatSource, returnTemp: number): number {
 }
 
 export function sourceCapacity(src: HeatSource, outsideTemp: number): number {
-  return src.type === 'heatpump' ? heatPumpCapacity(src, outsideTemp) : src.capacity
+  if (src.type === 'hybrid') return heatPumpCapacity(src, outsideTemp) + src.boilerCapacity
+  return usesHeatPump(src.type) ? heatPumpCapacity(src, outsideTemp) : src.capacity
 }
 
-/** Energy input (W, electric or gas) to deliver `heat` W, and the efficiency/COP used. */
-export function sourceInput(src: HeatSource, heat: number, flowTemp: number, outsideTemp: number): { input: number; efficiency: number } {
-  if (heat <= 0) return { input: 0, efficiency: 0 }
-  if (src.type === 'heatpump') {
+/** Energy a heat source takes in at one moment, W per carrier, and how much of the heat its heat pump made. */
+export interface SourceUse {
+  elec: number
+  gas: number
+  district: number
+  /** heat from the heat pump, W */
+  hpHeat: number
+  /** compressor electricity, W (part of elec) */
+  hpElec: number
+}
+
+/**
+ * Energy input to deliver `heat` W. A hybrid runs its heat pump while that is
+ * the cheaper half (or while it is warm enough outside) and lets the boiler
+ * make the rest. Prices are €/kWh.
+ */
+export function sourceUse(src: HeatSource, heat: number, flowTemp: number, outsideTemp: number, elecPrice: number, gasPrice: number): SourceUse {
+  const use: SourceUse = { elec: 0, gas: 0, district: 0, hpHeat: 0, hpElec: 0 }
+  if (heat <= 0) return use
+  if (src.type === 'district') use.district = heat
+  else if (src.type === 'electric') use.elec = heat
+  else if (src.type === 'gasboiler') use.gas = heat / boilerEfficiency(src, flowTemp - src.systemDeltaT)
+  else {
     const cop = heatPumpCOP(src, flowTemp, outsideTemp)
-    return { input: heat / cop, efficiency: cop }
+    let hp = heat
+    if (src.type === 'hybrid') {
+      const eff = boilerEfficiency(src, flowTemp - src.systemDeltaT)
+      const pumpRuns = src.hybridMode === 'temperature' ? outsideTemp >= src.bivalentTemp : elecPrice / cop <= gasPrice / eff
+      hp = pumpRuns ? Math.min(heat, heatPumpCapacity(src, outsideTemp)) : 0
+      use.gas = (heat - hp) / eff
+    }
+    use.hpHeat = hp
+    use.hpElec = hp / cop
+    use.elec = use.hpElec
   }
-  const eff = boilerEfficiency(src, flowTemp - src.systemDeltaT)
-  return { input: heat / eff, efficiency: eff }
+  return use
+}
+
+/** Lowest output a heat pump can modulate down to, as a share of its capacity. */
+const MIN_MODULATION = 0.3
+/** Each start costs about this many seconds of running at minimum output. */
+const START_LOSS_SECONDS = 90
+
+/**
+ * A heat pump asked for less than its minimum output switches on and off.
+ * More water in the system means longer runs. Returns starts per hour and
+ * the factor by which the electricity use goes up.
+ */
+export function cycling(capacity: number, load: number, litres: number): { starts: number; factor: number } {
+  const min = capacity * MIN_MODULATION
+  if (load <= 0 || load >= min) return { starts: 0, factor: 1 }
+  const swing = Math.max(20, litres) * 4186 * 5 // J stored over a 5 K swing
+  const starts = Math.min(6, ((load * (1 - load / min)) / swing) * 3600)
+  return { starts, factor: Math.min(1.3, 1 + (starts * START_LOSS_SECONDS * min) / (load * 3600)) }
+}
+
+/** COP of an air conditioner (air to air), heating or cooling a room at `tRoom`. */
+export function airToAirCOP(eff: number, tRoom: number, tOut: number, cooling: boolean): number {
+  // The coils run warmer and colder than the air they exchange with.
+  const hot = (cooling ? tOut + 10 : tRoom + 15) + 273.15
+  const cold = (cooling ? tRoom - 12 : tOut - 6) + 273.15
+  const carnot = (cooling ? cold : hot) / Math.max(12, hot - cold)
+  return Math.max(1, Math.min(8, carnot * eff))
 }
 
 /** Outside temperature at hour `h`: coldest around 04:00, warmest around 16:00. */
@@ -78,12 +141,15 @@ export function outsideTemperature(mean: number, swing: number, hour: number): n
  * airflow loses heat too, minus what a balanced system's heat exchanger
  * recovers from the extract air.
  */
-export function airConductance(b: BuildingSettings, volume: number): { infiltration: number; ventilation: number; recovered: number } {
+export function airConductance(b: BuildingSettings, volume: number, own?: RoomVentilation): { infiltration: number; ventilation: number; recovered: number } {
   const infiltration = AIR_WH_PER_M3K * b.infiltration * volume
-  const gross = AIR_WH_PER_M3K * b.ventilation.rate * volume
-  const eta = b.ventilation.type === 'balanced' ? Math.max(0, Math.min(0.98, b.ventilation.heatRecovery)) : 0
+  const gross = AIR_WH_PER_M3K * (own?.rate ?? b.ventilation.rate) * volume
+  const eta = own?.heatRecovery ? Math.min(0.98, own.heatRecovery) : b.ventilation.type === 'balanced' ? Math.max(0, Math.min(0.98, b.ventilation.heatRecovery)) : 0
   return { infiltration, ventilation: gross * (1 - eta), recovered: gross * eta }
 }
+
+/** Fans of a single-room heat recovery unit, W per m³/h. */
+export const ROOM_UNIT_FAN = 0.25
 
 /** Fan electricity for the whole ventilation system, W. */
 export function fanPower(b: BuildingSettings, totalVolume: number): number {
@@ -95,6 +161,8 @@ export function fanPower(b: BuildingSettings, totalVolume: number): number {
 export const UFH_LOOP_DT = 5
 /** Combined convective + radiative heat transfer coefficient of a heated floor surface, W/(m²·K) (EN 1264). */
 export const FLOOR_SURFACE_H = 10.8
+/** Warm walls and ceilings pass on less heat than a warm floor, W/(m²·K) (EN 1264-5). */
+export const SURFACE_H = { floor: 10.8, wall: 8, ceiling: 6.5 } as const
 
 /** Water-to-screed conductance per m² of covered floor by pipe spacing (mm), W/(m²·K). */
 const PIPE_K: [number, number][] = [
@@ -115,6 +183,9 @@ export interface UfhCoefficients {
   capacity: number
   /** floor covering resistance, m²K/W */
   coveringR: number
+  /** surface to room, W/(m²·K) */
+  surfaceH: number
+  surface: 'floor' | 'wall' | 'ceiling'
 }
 
 /**
@@ -137,10 +208,12 @@ export function ufhCoefficients(u: UnderfloorSettings, roomArea: number): UfhCoe
       break
     }
   }
-  const coveringR = FLOOR_COVERINGS.find((c) => c.value === u.covering)?.resistance ?? 0.02
-  const h = 1 / (1 / FLOOR_SURFACE_H + coveringR)
-  const perM2 = u.system === 'dry' ? 35_000 : 130_000
-  return { area, kWater: k * area, kRoom: h * area, capacity: perM2 * area, coveringR }
+  const surface = u.surface ?? 'floor'
+  // Walls and ceilings are plastered over; floors get a covering.
+  const coveringR = surface === 'floor' ? (FLOOR_COVERINGS.find((c) => c.value === u.covering)?.resistance ?? 0.02) : 0.02
+  const h = 1 / (1 / SURFACE_H[surface] + coveringR)
+  const perM2 = u.system === 'dry' ? 35_000 : surface === 'floor' ? 130_000 : 60_000
+  return { area, kWater: k * area, kRoom: h * area, capacity: perM2 * area, coveringR, surfaceH: SURFACE_H[surface], surface }
 }
 
 /** Mean water temperature in the underfloor loops for a given boiler/heat-pump flow temperature. */
@@ -157,5 +230,5 @@ export function ufhSteadyOutput(c: UfhCoefficients, tw: number, tr: number): num
 /** Floor surface temperature when the screed sits at `ts` in a room at `tr`. */
 export function floorSurfaceTemp(c: UfhCoefficients, ts: number, tr: number): number {
   const q = (c.kRoom * (ts - tr)) / c.area // W/m² leaving the surface
-  return tr + q / FLOOR_SURFACE_H
+  return tr + q / c.surfaceH
 }
