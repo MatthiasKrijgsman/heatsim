@@ -26,7 +26,7 @@ const dayLabel = (d: number) => {
   return `${day - MONTH_START[m] + 1} ${MONTHS[m]}`
 }
 
-/** Status line and climate picker shown in the dock's top bar in Year mode. */
+/** Status line and climate picker shown at the top of the results in Year mode. */
 export function AnnualBar() {
   const status = useAnnualStore((s) => s.status)
   const result = useAnnualStore((s) => s.result)
@@ -72,7 +72,7 @@ export function AnnualBar() {
         </select>
         {!useWeather && offset !== 0 && <span className="annual-climate__offset">{offset > 0 ? `+${offset}` : offset} K</span>}
       </label>
-      <div className="dock__spacer" />
+      <div className="results__spacer" />
       <div className="annual-status">
         {status === 'running' || stale ? (
           <>
@@ -170,7 +170,7 @@ function AnnualResults({ r }: { r: AnnualResult }) {
           />
         </KpiGroup>
       </KpiPanel>
-      <div className="dock__chart">
+      <div className="results__chart">
         <AnnualCharts r={r} chart={chart} setChart={setChart} />
       </div>
     </>
@@ -216,7 +216,7 @@ function AnnualCharts({ r, chart, setChart }: { r: AnnualResult; chart: AnnualCh
 
   return (
     <>
-      <div className="dock__charthead">
+      <div className="results__charthead">
         <Segmented
           size="sm"
           value={chart}

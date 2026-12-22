@@ -81,11 +81,12 @@ interface State {
   copiedOpening: CopiedOpening | null
   /** settings copied from a radiator */
   copiedRadiator: CopiedRadiator | null
-  /** results dock: the short design-day run or the full year */
+  /** results: the short design-day run or the full year */
   resultsPeriod: 'scenario' | 'annual'
   timeIndex: number
   playing: boolean
-  dockOpen: boolean
+  /** the drawing tools and settings, or the house with its simulation results beside it */
+  screen: 'build' | 'results'
 }
 
 /** House lists whose items can be patched with `updateItem`. */
@@ -124,7 +125,8 @@ interface Actions {
   setResultsPeriod: (p: 'scenario' | 'annual') => void
   setTimeIndex: (i: number) => void
   setPlaying: (p: boolean) => void
-  setDockOpen: (o: boolean) => void
+  /** go to Build or Results; nothing can be edited in the scene in Results */
+  setScreen: (s: 'build' | 'results') => void
 
   addLevel: (copyWalls: boolean) => void
   updateLevel: (id: string, patch: Partial<Level>) => void
@@ -330,7 +332,7 @@ export const useStore = create<State & Actions>()((set, get) => ({
   resultsPeriod: 'scenario',
   timeIndex: 0,
   playing: false,
-  dockOpen: true,
+  screen: 'build',
 
   commit: (fn) =>
     set((s) => {
@@ -364,6 +366,8 @@ export const useStore = create<State & Actions>()((set, get) => ({
       tool,
       variant,
       hover: null,
+      // Drawing tools only exist in Build.
+      ...(tool !== 'select' ? { screen: 'build' as const, playing: false } : {}),
       ...(tool !== 'select' ? { selection: null, group: [] } : {}),
       // Tracing a plan image is done from above.
       ...(tool === 'calibrate' ? { view: 'plan' as const } : {}),
@@ -375,7 +379,7 @@ export const useStore = create<State & Actions>()((set, get) => ({
   setActiveLevel: (activeLevelId) => set((s) => (s.activeLevelId === activeLevelId ? s : { activeLevelId, selection: null, group: [], hover: null })),
   setDimensions: (dimensions) => set({ dimensions }),
   setDialog: (dialog) => set({ dialog }),
-  select: (selection) => set(selection ? { selection, group: [], panelTab: 'inspector' } : { selection, group: [] }),
+  select: (selection) => set(selection ? { selection, group: [], panelTab: 'inspector', screen: 'build', playing: false } : { selection, group: [] }),
   toggleSelect: (sel) =>
     set((s) => {
       if (!GROUPABLE.has(sel.kind)) return { selection: sel, group: [], panelTab: 'inspector' }
@@ -396,7 +400,8 @@ export const useStore = create<State & Actions>()((set, get) => ({
     get().selectGroup(r.sels)
   },
   setHover: (hover) => set({ hover }),
-  setPanelTab: (panelTab) => set({ panelTab }),
+  // The settings panel is part of Build.
+  setPanelTab: (panelTab) => set({ panelTab, screen: 'build', playing: false }),
   setGridSize: (gridSize) => set({ gridSize }),
   setSnap: (snap) => set({ snap }),
   setCutaway: (cutaway) => set({ cutaway }),
@@ -415,7 +420,12 @@ export const useStore = create<State & Actions>()((set, get) => ({
   setResultsPeriod: (resultsPeriod) => set({ resultsPeriod }),
   setTimeIndex: (timeIndex) => set({ timeIndex }),
   setPlaying: (playing) => set({ playing }),
-  setDockOpen: (dockOpen) => set({ dockOpen }),
+  setScreen: (screen) =>
+    set(
+      screen === 'results'
+        ? { screen, tool: 'select', variant: null, editRoof: false, selection: null, group: [], hover: null }
+        : { screen, playing: false },
+    ),
 
   addLevel: (copyWalls) => {
     const h = get().house
@@ -662,6 +672,8 @@ export const useStore = create<State & Actions>()((set, get) => ({
       editRoof: false,
       tool: 'select',
       timeIndex: 0,
+      screen: 'build',
+      playing: false,
       activeLevelId: h.levels[h.levels.length - 1].id,
     }))
   },

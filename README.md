@@ -21,9 +21,16 @@ The first screen asks which house it is: a terraced, semi-detached or detached h
 | `A` / `H` / `F` / `S` | Shortcuts for a radiator, heat pump, roof section and solar panels |
 | `0`–`9` | While drawing, type an exact size and press `Enter`: `4.2` for a wall, `4x3` for a room |
 | Mouse | Left-drag empty space: orbit (3D) or pan (plan) · middle-drag: pan · scroll: zoom |
-| Other | `P` 3D / plan · `PageUp`/`PageDown` switch floor · `Space` play/pause · `⌘Z` / `⇧⌘Z` undo/redo · `⌘A` select the floor · `⌘D` duplicate · `⌫` delete |
+| Other | `B` Build / Results · `P` 3D / plan · `PageUp`/`PageDown` switch floor · `Space` play/pause in Results · `⌘Z` / `⇧⌘Z` undo/redo · `⌘A` select the floor · `⌘D` duplicate · `⌫` delete |
 
 Hold `⇧` while drawing to bypass snapping. The snap button in the toolbar cycles the grid size.
+
+## Build and Results
+
+The switch in the top bar (or `B`) changes between two views of the same house.
+
+- **Build** has the drawing tools on the left and the settings on the right. Only the heat loss and the yearly energy bill stay in view, at the bottom left; click them to see the rest. Rooms show the temperature they are set to.
+- **Results** puts the key figures and charts beside the house. Rooms are coloured by temperature, and play or the timeline moves through the 48 hours. The house can't be edited here, so nothing moves by accident.
 
 ## Designing the house
 
@@ -82,7 +89,7 @@ Everything below is in the Add menu (`E`).
 
 **Energy prices.** The Energy tab has three kinds of tariff: fixed, day/night, and *Market NL*. For the last one, choose a year and *Load prices*: hourly Dutch day-ahead electricity prices and daily gas prices come from EnergyZero. A CSV file with a year of prices can be imported instead. Energy tax, supplier fees and VAT are added on top and can be changed. The energy bill leaves out standing charges and the yearly tax credit.
 
-**Year view.** Switch the results panel from *48 h* to *Year* to simulate 1 January – 31 December. It runs in a background worker and re-runs automatically after edits. Pick a climate (Netherlands, UK, France, Germany, Sweden) in the panel or under *Climate for the year* in the Climate tab, with an optional temperature offset. Results: heat demand per m², peak load, energy bill, gas and electricity bought, CO₂, seasonal COP, solar gains, and hours that are too warm or too cold. Charts show energy and bill per month, daily temperatures and the heating load-duration curve. *Use typical …* copies a month's typical conditions into the 48 h run.
+**Year view.** In Results, switch from *48 h* to *Year* to simulate 1 January – 31 December. It runs in a background worker and re-runs automatically after edits. Pick a climate (Netherlands, UK, France, Germany, Sweden) there or under *Climate for the year* in the Climate tab, with an optional temperature offset. Results: heat demand per m², peak load, energy bill, gas and electricity bought, CO₂, seasonal COP, solar gains, and hours that are too warm or too cold. Charts show energy and bill per month, daily temperatures and the heating load-duration curve. *Use typical …* copies a month's typical conditions into the 48 h run.
 
 **Real weather.** In the Climate tab, under *Climate for the year*, choose *Real weather*. Then either search a place and year, which downloads that year's hourly data from Open-Meteo (free, no account), or import an EnergyPlus `.epw` file (e.g. from climate.onebuilding.org). The Year view then runs on that weather. Tick *Use for the 48 h run* to drive the short run from a chosen date; *Coldest* jumps to the coldest stretch of the year. Loaded weather is saved with the project, including in exports.
 
@@ -130,7 +137,7 @@ src/store/      useStore.ts (zustand: house + undo history + UI state), useSimul
 src/editor/     Scene, Floors (temperature texture per floor), Objects (walls with openings, radiators, source), ToolLayer (drawing/dragging),
                 display.ts (which floors are visible and how tall), overlay (DOM labels)
 src/ui/         Chrome (top bar, tools), AddMenu + addItems (everything that can be added), RightPanel + *Inspectors, EnergyTab,
-                ResultsDock + AnnualPanel, StartDialog, DecideDialog, ReportDialog
+                BuildSummary, ResultsPanel + AnnualPanel, StartDialog, DecideDialog, ReportDialog
 ```
 
 ### Adding a new object type

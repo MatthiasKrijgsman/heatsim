@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { CalendarDays, ChevronDown, ChevronUp, Flame, House, Pause, Play, Snowflake, Sun, Thermometer } from 'lucide-react'
+import { CalendarDays, Flame, House, Pause, Play, Snowflake, Sun, Thermometer } from 'lucide-react'
 import { AnnualBar, AnnualBody } from './AnnualPanel'
 import { dayLabel } from './WeatherSection'
 import { useStore } from '../store/useStore'
@@ -34,10 +34,9 @@ function usePlayback(count: number) {
   }, [playing, count])
 }
 
-export function ResultsDock() {
+/** The Results side of the screen: key figures and charts beside the house. */
+export function ResultsPanel() {
   const sim = useSimulation()
-  const open = useStore((s) => s.dockOpen)
-  const setOpen = useStore((s) => s.setDockOpen)
   const scenario = useStore((s) => s.scenario)
   const setScenario = useStore((s) => s.setScenario)
   const playing = useStore((s) => s.playing)
@@ -66,34 +65,22 @@ export function ResultsDock() {
       ]}
     />
   )
-  const collapse = (
-    <button className="icon-btn icon-btn--ghost" onClick={() => setOpen(!open)} aria-label={open ? 'Collapse results' : 'Expand results'} data-tip={open ? 'Hide results' : 'Show results'}>
-      {open ? <ChevronDown size={16} /> : <ChevronUp size={16} />}
-    </button>
-  )
-
   if (period === 'annual') {
     return (
-      <section className={`dock ${open ? '' : 'dock--closed'}`}>
-        <div className="dock__bar">
+      <aside className="results">
+        <div className="results__bar">
           {periodToggle}
           <AnnualBar />
-          {collapse}
         </div>
-        {open && (
-          <div className="dock__body">
-            <AnnualBody />
-          </div>
-        )}
-      </section>
+        <AnnualBody />
+      </aside>
     )
   }
 
   return (
-    <section className={`dock ${open ? '' : 'dock--closed'}`}>
-      <div className="dock__bar">
+    <aside className="results">
+      <div className="results__bar">
         {periodToggle}
-        <div className="dock__sep" />
         <Segmented
           value={scenario}
           onChange={setScenario}
@@ -102,6 +89,8 @@ export function ResultsDock() {
             { value: 'off', label: <><Snowflake size={13} /> Heating off</>, title: 'Show the scenario with the heat source disabled' },
           ]}
         />
+      </div>
+      <div className="results__bar">
         <button className="play-btn" onClick={() => setPlaying(!playing)} disabled={count < 2} aria-label={playing ? 'Pause' : 'Play'} data-tip={playing ? 'Pause  Space' : 'Play  Space'}>
           {playing ? <Pause size={14} /> : <Play size={14} />}
         </button>
@@ -119,32 +108,22 @@ export function ResultsDock() {
             aria-label="Simulation time"
           />
         </div>
-        <div className="dock__now">
-          <span className="dock__time">
+        <div className="results__now">
+          <span className="results__time">
             {res
               ? house.simulation.scenarioWeather && house.simulation.weather
                 ? `${dayLabel(house.simulation.scenarioStartDay + Math.floor(res.times[t] / 24))} · ${fmtTime(res.times[t]).split('· ')[1]}`
                 : fmtTime(res.times[t])
               : '—'}
           </span>
-          <span className="dock__outside">{res ? `${res.outside[t].toFixed(1)} °C outside` : ''}</span>
+          <span className="results__outside">{res ? `${res.outside[t].toFixed(1)} °C outside` : ''}</span>
         </div>
-        {collapse}
       </div>
-      {open && (
-        <div className="dock__body">
-          <ScenarioKpis />
-
-          <div className="dock__chart">
-            {sim.on && sim.off ? (
-              <Charts mode={mode} setMode={setMode} />
-            ) : (
-              <div className="empty">{sim.warnings[0]?.text ?? 'Nothing to simulate yet.'}</div>
-            )}
-          </div>
-        </div>
-      )}
-    </section>
+      <ScenarioKpis />
+      <div className="results__chart">
+        {sim.on && sim.off ? <Charts mode={mode} setMode={setMode} /> : <div className="empty">{sim.warnings[0]?.text ?? 'Nothing to simulate yet.'}</div>}
+      </div>
+    </aside>
   )
 }
 
@@ -295,7 +274,7 @@ function Charts({ mode: wanted, setMode }: { mode: ChartMode; setMode: (m: Chart
 
   return (
     <>
-      <div className="dock__charthead">
+      <div className="results__charthead">
         <Segmented
           size="sm"
           value={mode}

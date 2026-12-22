@@ -5,6 +5,7 @@ import { fmtM3, gasM3 } from '../model/gas'
 import { boilerEfficiency, flowTemperature, heatPumpCOP } from '../sim/physics'
 import { useStore } from '../store/useStore'
 import { useSimulation, useTimeIndex } from '../store/useSimulation'
+import { useNow } from './useNow'
 import { Fold, CheckField, NumberField, Section, Segmented, SelectField } from './controls'
 import { fmtW } from './format'
 import { InspectorHeader } from './InspectorHeader'
@@ -14,6 +15,7 @@ export function HeatSourceInspector({ src }: { src: HeatSource }) {
   const del = useStore((s) => s.deleteSelection)
   const sim = useSimulation()
   const t = useTimeIndex()
+  const time = useNow()
   const s = useStore((st) => st.house.simulation)
   const tank = useStore((st) => st.house.devices.find((d) => d.kind === 'tank'))
   const on = sim.on
@@ -106,7 +108,7 @@ export function HeatSourceInspector({ src }: { src: HeatSource }) {
           {src.cooling && !loops && <p className="small text-warn">Cooling needs floor, wall or ceiling loops. Switch them on in a room.</p>}
         </Section>
       )}
-      <Section title="Now (heating on)">
+      <Section title={`${time}, heating on`}>
         <dl className="kv">
           <dt>Outside</dt>
           <dd>{outNow.toFixed(1)} °C</dd>

@@ -81,7 +81,8 @@ function Cameras() {
   const d = size * 1.25 + 4
   return (
     <>
-      <PerspectiveCamera key="3d" makeDefault position={[cx + d * 0.55, groundY + d * 0.85, cz + d * 0.85]} fov={38} near={0.1} far={500} />
+      {/* The field of view is vertical: zoom out when Results leaves a narrow strip, so the house still fits. */}
+      <PerspectiveCamera key="3d" makeDefault position={[cx + d * 0.55, groundY + d * 0.85, cz + d * 0.85]} fov={38} zoom={Math.min(1, viewport.width / viewport.height / 1.2)} near={0.1} far={500} />
       <OrbitControls
         key="3d-controls"
         makeDefault

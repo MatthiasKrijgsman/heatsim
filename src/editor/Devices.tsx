@@ -118,7 +118,8 @@ export function Devices() {
   const views = useLevelViews()
   const sim = useSimulation()
   const t = useTimeIndex()
-  const res = scenario === 'on' ? sim.on : null
+  const building = useStore((s) => s.screen === 'build')
+  const res = scenario === 'on' && !building ? sim.on : null
   return (
     <group>
       {views.map((view) => {
