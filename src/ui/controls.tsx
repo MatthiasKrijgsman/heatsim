@@ -197,7 +197,7 @@ export function KpiPanel({ children }: { children: ReactNode }) {
   )
 }
 
-/** A titled row of key figures in the results dock. */
+/** A titled row of key figures in the results. */
 export function KpiGroup({ title, icon, children }: { title: ReactNode; icon?: ReactNode; children: ReactNode }) {
   return (
     <div className="kpi-group">

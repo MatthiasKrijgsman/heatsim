@@ -1,5 +1,5 @@
 import { useRef } from 'react'
-import { AppWindow, Box, DoorOpen, Download, FilePlus2, FileText, Grid2x2, MousePointer2, PenLine, Redo2, Scale, Square, Undo2, Upload } from 'lucide-react'
+import { AppWindow, Box, ChartLine, DoorOpen, Download, FilePlus2, FileText, Grid2x2, MousePointer2, PenLine, Pencil, Redo2, Scale, Square, Undo2, Upload } from 'lucide-react'
 import { HOUSE_VERSION, useStore, type Tool } from '../store/useStore'
 import type { House } from '../model/types'
 import { IconButton, NameInput, Segmented } from './controls'
@@ -23,6 +23,8 @@ export function TopBar() {
   const redo = useStore((s) => s.redo)
   const view = useStore((s) => s.view)
   const setView = useStore((s) => s.setView)
+  const screen = useStore((s) => s.screen)
+  const setScreen = useStore((s) => s.setScreen)
   const setDialog = useStore((s) => s.setDialog)
   const loadHouse = useStore((s) => s.loadHouse)
   const fileRef = useRef<HTMLInputElement>(null)
@@ -61,7 +63,6 @@ export function TopBar() {
         <IconButton icon={<Undo2 size={16} />} label="Undo" shortcut="⌘Z" onClick={undo} disabled={!canUndo} variant="ghost" />
         <IconButton icon={<Redo2 size={16} />} label="Redo" shortcut="⇧⌘Z" onClick={redo} disabled={!canRedo} variant="ghost" />
       </div>
-      <div className="topbar__spacer" />
       <Segmented
         value={view}
         onChange={setView}
@@ -71,6 +72,17 @@ export function TopBar() {
           { value: 'plan', label: <><Grid2x2 size={14} /> Plan</>, title: 'Top-down plan (P)' },
         ]}
       />
+      <div className="topbar__spacer" />
+      <div className="topbar__screen">
+        <Segmented
+          value={screen}
+          onChange={setScreen}
+          options={[
+            { value: 'build', label: <><Pencil size={13} /> Build</>, title: 'Draw and set up the house (B)' },
+            { value: 'results', label: <><ChartLine size={14} /> Results</>, title: 'Simulation results (B)' },
+          ]}
+        />
+      </div>
       <div className="topbar__spacer" />
       <div className="topbar__group">
         <button className="btn btn--with-icon topbar__decide" onClick={() => setDialog('decide')}>

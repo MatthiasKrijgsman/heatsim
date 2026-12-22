@@ -15,7 +15,7 @@ npm run build        # typecheck + production build; run before every commit
 ```
 
 - `.claude/launch.json` defines a `heatsim` preview on port 5178 (`npm run dev -- --port 5178 --strictPort`).
-- Tests live in `tests/`. `npx vitest run tests/edit.test.ts -t <name>` runs one. Also verify changes by typechecking and by driving the app in a browser with the sample house: check the numbers in the results dock and the inspector, and read the console for errors.
+- Tests live in `tests/`. `npx vitest run tests/edit.test.ts -t <name>` runs one. Also verify changes by typechecking and by driving the app in a browser with the sample house: check the numbers in Results and the inspector, and read the console for errors.
 
 ## Stack
 
@@ -29,7 +29,7 @@ src/
   sim/      pure physics: zone detection, thermal network, solar, shade, climate, weather, prices, sizing + fixes, upgrades, annual run (+ worker)
   store/    zustand store (house + UI state, undo/redo, persistence), simulation memo, annual runner, saved variants
   editor/   react-three-fiber scene: walls/openings/radiators, roof + PV, floors, UFH pipes, tools, dragging
-  ui/       DOM panels: toolbar, Add menu, HUD, right-hand tabs and inspectors, results dock, dialogs, charts, controls
+  ui/       DOM panels: toolbar, Add menu, HUD, right-hand tabs and inspectors, results panel, dialogs, charts, controls
 ```
 
 Layering: `model` ← `sim` ← `store` ← `editor`/`ui`. Keep `model/` and `sim/` free of React and three.js, so they stay usable in the Web Worker.
@@ -56,7 +56,7 @@ Layering: `model` ← `sim` ← `store` ← `editor`/`ui`. Keep `model/` and `si
 - Every edit to the house goes through `commit(fn)`, which records undo history.
 - Continuous interactions (drags) use `beginGesture` → `updateGesture` (repeated) → `endGesture`, which records one undo step.
 - Never `set({ house })` directly from components.
-- UI-only state (tool, selection, hover, view, active level) sits beside `house` in the same store and is not undoable.
+- UI-only state (screen, tool, selection, hover, view, active level) sits beside `house` in the same store and is not undoable.
 
 ### Changing the data model
 
@@ -76,6 +76,7 @@ Layering: `model` ← `sim` ← `store` ← `editor`/`ui`. Keep `model/` and `si
 
 ### Editor interaction
 
+- `screen` is `'build'` or `'results'`; switch with `setScreen`. Results shows `ResultsPanel` in place of the toolbar and `RightPanel`, and nothing in the scene can be selected or edited. Picking a tool, a selection or a settings tab goes back to Build. Scene objects show simulated temperatures and heat only in Results.
 - Interactive meshes call `e.stopPropagation()` in `onClick`, so clicks don't fall through to the floor and select the room.
 - Presses become drags only after `DRAG_THRESHOLD` (5 px, `editor/drag.ts`). Objects move by their offset from where the drag became active, never by snapping to the cursor.
 - Openings and radiators stick to their current wall within 0.6 m.

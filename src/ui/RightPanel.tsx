@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import { AlertTriangle, AppWindow, BatteryCharging, BoxSelect, Car, SolarPanel, Check, ClipboardPaste, Copy, DoorOpen, Droplets, Flame, FlameKindling, Heater, Info, Layers, PanelTop, PenLine, Plus, Snowflake, Trash2, Wrench } from 'lucide-react'
 import { useActiveLevel, useStore } from '../store/useStore'
 import { useSimulation, useTimeIndex } from '../store/useSimulation'
+import { useNow } from './useNow'
 import { DEFAULT_UFH, DEVICE_LABELS, DOOR_PRESETS, FLOOR_COVERINGS, HEAT_SOURCES, RADIATOR_KINDS, ROOM_TYPES, THERMAL_MASS_PRESETS, isElectricRadiator, VENTILATION_PRESETS, WALL_PRESETS, WINDOW_PRESETS } from '../model/defaults'
 import { add, clampOpeningOffset, scale, sub, wallLength } from '../model/geometry'
 import { compassLabel, planAzimuth } from '../sim/solar'
@@ -116,10 +117,7 @@ function Overview() {
   const sim = useSimulation()
   const house = useStore((s) => s.house)
   const select = useStore((s) => s.select)
-  const scenario = useStore((s) => s.scenario)
-  const t = useTimeIndex()
   const setActiveLevel = useStore((s) => s.setActiveLevel)
-  const res = scenario === 'on' ? sim.on : sim.off
   const multi = house.levels.length > 1
   return (
     <>
@@ -133,7 +131,6 @@ function Overview() {
             <div key={level.id} className="list">
               {multi && <div className="list__group">{level.name}</div>}
               {rooms.map((r) => {
-                const temp = res ? res.rooms[r.index][t] : r.setpoint
                 return (
                   <button
                     key={r.key}
@@ -143,13 +140,12 @@ function Overview() {
                       select({ kind: 'room', id: r.key })
                     }}
                   >
-                    <span className="swatch" style={{ background: tempCSS(temp, r.setpoint) }} />
                     <span className="list__main">
                       {r.name}
                       {r.ufh && <span className="badge">{r.ufh.surface === 'wall' ? 'Wall' : r.ufh.surface === 'ceiling' ? 'Ceiling' : 'Floor'} heating</span>}
                     </span>
                     <span className="list__meta">{r.area.toFixed(1)} m²</span>
-                    <span className="list__value">{temp.toFixed(1)} °C</span>
+                    <span className="list__value">{r.heated ? `${r.setpoint.toFixed(1)} °C` : 'Unheated'}</span>
                   </button>
                 )
               })}
@@ -378,6 +374,7 @@ function RadiatorInspector({ r }: { r: Radiator }) {
   const room = sim.zones.rooms.find((x) => x.radiatorIds.includes(r.id))
   const electric = isElectricRadiator(r)
   const src = electric ? undefined : house.heatSources[0]
+  const time = useNow()
   const now = sim.on?.radiators[r.id]?.[t] ?? 0
   const flow = src ? flowTemperature(src, house.simulation.outsideMean, house.simulation.setpoint) : 0
   const atFlow = src ? radiatorOutput(r, flow, src.systemDeltaT, room?.setpoint ?? house.simulation.setpoint) : 0
@@ -424,7 +421,7 @@ function RadiatorInspector({ r }: { r: Radiator }) {
               <dd className="text-warn">No heat source yet</dd>
             </>
           )}
-          <dt>Output now (heating on)</dt>
+          <dt>Output · {time}</dt>
           <dd>{fmtW(now)}</dd>
         </dl>
       </Section>
@@ -437,6 +434,7 @@ function RoomInspector({ roomKey }: { roomKey: string }) {
   const house = useStore((s) => s.house)
   const upsert = useStore((s) => s.upsertRoomTag)
   const t = useTimeIndex()
+  const time = useNow()
   const room = sim.zones.rooms.find((r) => r.key === roomKey)
   if (!room) return <p className="muted pad">This room no longer exists.</p>
   const i = room.index
@@ -553,9 +551,9 @@ function RoomInspector({ roomKey }: { roomKey: string }) {
           <dd className={ok ? '' : 'text-warn'}>
             {fmtW(loss.radiatorCapacity + loss.ufhCapacity)} {ok ? '' : '· too little'}
           </dd>
-          <dt>Now · heating on</dt>
+          <dt>{time}, heating on</dt>
           <dd>{sim.on ? `${sim.on.rooms[i][t].toFixed(1)} °C` : '—'}</dd>
-          <dt>Now · heating off</dt>
+          <dt>{time}, heating off</dt>
           <dd>{sim.off ? `${sim.off.rooms[i][t].toFixed(1)} °C` : '—'}</dd>
         </dl>
       </Section>
@@ -1330,6 +1328,7 @@ function ScheduleEditor() {
 function UnderfloorSection({ room, tagUfh, onChange }: { room: Room; tagUfh?: UnderfloorSettings; onChange: (u: UnderfloorSettings) => void }) {
   const sim = useSimulation()
   const t = useTimeIndex()
+  const time = useNow()
   const src = useStore((s) => s.house.heatSources[0])
   const u = tagUfh ?? { ...DEFAULT_UFH, enabled: false }
   const set = (p: Partial<UnderfloorSettings>) => onChange({ ...u, ...p })
@@ -1390,9 +1389,9 @@ function UnderfloorSection({ room, tagUfh, onChange }: { room: Room; tagUfh?: Un
                 <dd>max {src.ufhMaxFlow} °C</dd>
               </>
             )}
-            <dt>Output now</dt>
+            <dt>Output · {time}</dt>
             <dd>{out !== undefined ? fmtW(out) : '—'}</dd>
-            <dt>Surface now</dt>
+            <dt>Surface · {time}</dt>
             <dd>{floorNow !== undefined ? `${floorNow.toFixed(1)} °C` : '—'}</dd>
           </dl>
         </>
@@ -1441,7 +1440,7 @@ function ClimateDataSection() {
           <button className="btn btn--subtle" onClick={() => update(typicalMonth(s.climateProfile, s.month, s.climateOffset))}>
             Use typical {month} in the {s.durationHours} h run
           </button>
-          <p className="muted small">Drives the Year view in the results panel. Approximate climate averages with simulated day-to-day weather.</p>
+          <p className="muted small">Drives the Year view in Results. Approximate climate averages with simulated day-to-day weather.</p>
         </>
       ) : s.weather ? (
         <>

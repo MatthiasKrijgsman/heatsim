@@ -3,7 +3,7 @@ import { Scene } from './editor/Scene'
 import { SceneOverlay } from './editor/SceneOverlay'
 import { TOOLS, Toolbar, TopBar } from './ui/Chrome'
 import { RightPanel } from './ui/RightPanel'
-import { ResultsDock, useClampTime } from './ui/ResultsDock'
+import { ResultsPanel, useClampTime } from './ui/ResultsPanel'
 import { Hud } from './ui/Hud'
 import { AddMenu, useAddMenu } from './ui/AddMenu'
 import { ADD_ITEMS, runAddItem } from './ui/addItems'
@@ -12,6 +12,9 @@ import { DecideDialog } from './ui/DecideDialog'
 import { ReportDialog } from './ui/ReportDialog'
 import { useStore } from './store/useStore'
 import { floorSelection } from './model/edit'
+
+/** Keys that also work in Results. */
+const VIEW_KEYS = new Set([' ', 'p', 'pageup', 'pagedown'])
 
 function useShortcuts() {
   useEffect(() => {
@@ -24,6 +27,17 @@ function useShortcuts() {
         e.preventDefault()
         if (e.shiftKey) s.redo()
         else s.undo()
+        return
+      }
+      if (e.key.toLowerCase() === 'b' && !mod && !e.altKey) {
+        s.setScreen(s.screen === 'build' ? 'results' : 'build')
+        return
+      }
+      // Editing belongs to Build; Results keeps only undo, the view, the floors and playback.
+      const building = s.screen === 'build'
+      if (!building && (mod ? e.key.toLowerCase() !== 'y' : !VIEW_KEYS.has(e.key.toLowerCase()))) {
+        // Keep the browser from selecting the whole page or adding a bookmark instead.
+        if (mod && (e.key.toLowerCase() === 'a' || e.key.toLowerCase() === 'd')) e.preventDefault()
         return
       }
       const sel = s.selection
@@ -59,8 +73,9 @@ function useShortcuts() {
         return
       }
       if (e.key === ' ') {
+        if (building) return
         e.preventDefault()
-        s.setPlaying(!s.playing)
+        if (s.resultsPeriod === 'scenario') s.setPlaying(!s.playing)
         return
       }
       if (e.key === 'PageUp' || e.key === 'PageDown') {
@@ -94,21 +109,21 @@ export default function App() {
   useShortcuts()
   useClampTime()
   const dialog = useStore((s) => s.dialog)
+  const building = useStore((s) => s.screen === 'build')
   return (
     <div className="app">
       <TopBar />
       <div className="workspace">
-        <Toolbar />
-        <AddMenu />
+        {building && <Toolbar />}
+        {building && <AddMenu />}
         <main className="stage">
           <div className="viewport">
             <Scene />
             <SceneOverlay />
             <Hud />
           </div>
-          <ResultsDock />
         </main>
-        <RightPanel />
+        {building ? <RightPanel /> : <ResultsPanel />}
       </div>
       {dialog === 'start' && <StartDialog />}
       {dialog === 'decide' && <DecideDialog />}

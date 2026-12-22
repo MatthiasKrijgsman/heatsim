@@ -153,6 +153,30 @@ describe('the store', () => {
   })
 })
 
+describe('Build and Results', () => {
+  beforeEach(() => store().loadSample())
+  it('Results drops the tool, the selection and roof editing', () => {
+    store().setEditRoof(true)
+    store().setTool('pv')
+    store().setScreen('results')
+    expect(store()).toMatchObject({ screen: 'results', tool: 'select', variant: null, editRoof: false, selection: null, group: [] })
+  })
+  it('starting to edit goes back to Build and stops playback', () => {
+    const edits = [
+      () => store().setTool('wall'),
+      () => store().select({ kind: 'wall', id: store().house.walls[0].id }),
+      () => store().setPanelTab('simulation'),
+      () => store().loadSample(),
+    ]
+    for (const edit of edits) {
+      store().setScreen('results')
+      store().setPlaying(true)
+      edit()
+      expect(store()).toMatchObject({ screen: 'build', playing: false })
+    }
+  })
+})
+
 describe('extensions and basements', () => {
   it('an extension drawn partly over the house stops at its wall', () => {
     const h = sampleHouse()

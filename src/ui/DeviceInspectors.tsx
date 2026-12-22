@@ -5,6 +5,7 @@ import { FUEL_KWH_PER_KG } from '../sim/simulate'
 import { useStore } from '../store/useStore'
 import { useAnnualStore } from '../store/useAnnual'
 import { useSimulation, useTimeIndex } from '../store/useSimulation'
+import { useNow } from './useNow'
 import { Advanced, CheckField, NumberField, Section, Segmented, SelectField } from './controls'
 import { fmtW } from './format'
 import { InspectorHeader } from './InspectorHeader'
@@ -37,7 +38,7 @@ function TimingField({ value, onChange }: { value: 'anytime' | 'solar' | 'cheap'
   )
 }
 
-/** Yearly totals, once the Year view has calculated them for the house as it is now. */
+/** Yearly totals, once they have been calculated for the house as it is now. */
 function useYear() {
   const house = useStore((s) => s.house)
   return useAnnualStore((s) => (s.house === house ? (s.result?.totals ?? null) : null))
@@ -63,17 +64,19 @@ function useDevice<T extends Device>(d: T) {
   const del = useStore((s) => s.deleteSelection)
   const sim = useSimulation()
   const t = useTimeIndex()
+  const time = useNow()
   return {
     patch: (p: Partial<T>) => update('devices', d.id, p),
     del,
     sim,
+    time,
     now: sim.on?.devices[d.id]?.[t] ?? 0,
     room: sim.zones.rooms.find((r) => r.deviceIds.includes(d.id))?.name,
   }
 }
 
 function AircoInspector({ d }: { d: Airco }) {
-  const { patch, del, now, room } = useDevice(d)
+  const { patch, del, now, time, room } = useDevice(d)
   const summer = useStore((s) => s.house.building.summer)
   const updateBuilding = useStore((s) => s.updateBuilding)
   const year = useYear()
@@ -107,7 +110,7 @@ function AircoInspector({ d }: { d: Airco }) {
         <dl className="kv">
           <dt>Room</dt>
           <dd>{room ?? <span className="text-warn">Not in a room</span>}</dd>
-          <dt>Now</dt>
+          <dt>{time}</dt>
           <dd>{Math.abs(now) < 5 ? 'Off' : `${now < 0 ? 'Cooling' : 'Heating'} ${fmtW(Math.abs(now))}`}</dd>
           {year && (
             <>
@@ -118,14 +121,14 @@ function AircoInspector({ d }: { d: Airco }) {
             </>
           )}
         </dl>
-        {!year && <p className="muted small">Open the Year view below to see its use over a summer.</p>}
+        {!year && <p className="muted small">Calculating its use over a summer…</p>}
       </Section>
     </>
   )
 }
 
 function StoveInspector({ d }: { d: Stove }) {
-  const { patch, del, now, room } = useDevice(d)
+  const { patch, del, now, time, room } = useDevice(d)
   const year = useYear()
   return (
     <>
@@ -157,7 +160,7 @@ function StoveInspector({ d }: { d: Stove }) {
         <dl className="kv">
           <dt>Room</dt>
           <dd>{room ?? <span className="text-warn">Not in a room</span>}</dd>
-          <dt>Now</dt>
+          <dt>{time}</dt>
           <dd>{now > 5 ? fmtW(now) : 'Out'}</dd>
           {year && (
             <>
@@ -179,7 +182,7 @@ const SOURCE_LABEL: Record<HotWaterSource, string> = {
 }
 
 function TankInspector({ d }: { d: HotWaterTank }) {
-  const { patch, del, sim } = useDevice(d)
+  const { patch, del, sim, time } = useDevice(d)
   const t = useTimeIndex()
   const src = useStore((s) => s.house.heatSources[0])
   const gasKwh = useStore((s) => s.house.simulation.gasKwhPerM3)
@@ -237,7 +240,7 @@ function TankInspector({ d }: { d: HotWaterTank }) {
         <dl className="kv">
           {stored && (
             <>
-              <dt>Tank now</dt>
+              <dt>Tank · {time}</dt>
               <dd>{temp !== undefined && temp > 0 ? `${temp.toFixed(0)} °C` : '—'}</dd>
             </>
           )}
@@ -266,14 +269,14 @@ function TankInspector({ d }: { d: HotWaterTank }) {
             </>
           )}
         </dl>
-        {!year && <p className="muted small">Open the Year view below for yearly use.</p>}
+        {!year && <p className="muted small">Calculating the yearly use…</p>}
       </Section>
     </>
   )
 }
 
 function ChargerInspector({ d }: { d: Charger }) {
-  const { patch, del, now } = useDevice(d)
+  const { patch, del, now, time } = useDevice(d)
   const year = useYear()
   return (
     <>
@@ -290,7 +293,7 @@ function ChargerInspector({ d }: { d: Charger }) {
       </Section>
       <Section title="Result">
         <dl className="kv">
-          <dt>Now</dt>
+          <dt>{time}</dt>
           <dd>{now > 5 ? fmtW(now) : 'Not charging'}</dd>
           <dt>Per day</dt>
           <dd>{((d.kmPerDay * d.consumption) / 100).toFixed(1)} kWh</dd>

@@ -8,6 +8,8 @@ import { House, Plus, Ruler } from 'lucide-react'
 import { activeAddItem } from './addItems'
 import { useRoofAvailable } from '../editor/display'
 import { RoofIcon } from './icons'
+import { useNow } from './useNow'
+import { BuildSummary } from './BuildSummary'
 import { compassEls } from '../editor/Sun'
 import { useActiveLevel } from '../store/useStore'
 import type { Vec2 } from '../model/types'
@@ -55,6 +57,10 @@ function hintFor(tool: Tool, variant: string | null, chain: number, rectStart: b
 }
 
 export function Hud() {
+  const building = useStore((s) => s.screen === 'build')
+  // The year has no timeline, so say which moment the house shows.
+  const yearShown = useStore((s) => s.resultsPeriod === 'annual')
+  const now = useNow()
   const tool = useStore((s) => s.tool)
   const editRoofHint = useStore((s) => s.editRoof)
   const view = useStore((s) => s.view)
@@ -73,14 +79,21 @@ export function Hud() {
   const boundaryKinds = [...(hasSoil ? (['ground'] as const) : []), ...(hasNeighbour ? (['neighbour'] as const) : []), ...(hasUnheated ? (['unheated'] as const) : [])]
   return (
     <>
-      <div className="hud hud--legend">
-        <div className="hud__title">Room temperature</div>
-        <div className="temp-scale" style={{ background: gradient }} />
-        <div className="temp-scale__labels">
-          <span>{setpoint - TEMP_RANGE}°</span>
-          <span>{setpoint}°</span>
-          <span>{setpoint + TEMP_RANGE}°</span>
-        </div>
+      {(!building || boundaryKinds.length > 0) && <div className={`hud hud--legend ${building ? 'hud--legend-walls' : ''}`}>
+        {!building && (
+          <>
+            <div className="hud__title">
+              Room temperature
+              {yearShown && <small>{now} of the 48 h</small>}
+            </div>
+            <div className="temp-scale" style={{ background: gradient }} />
+            <div className="temp-scale__labels">
+              <span>{setpoint - TEMP_RANGE}°</span>
+              <span>{setpoint}°</span>
+              <span>{setpoint + TEMP_RANGE}°</span>
+            </div>
+          </>
+        )}
         {boundaryKinds.length > 0 && (
           <div className="wall-legend">
             {boundaryKinds.map((k) => (
@@ -91,10 +104,13 @@ export function Hud() {
             ))}
           </div>
         )}
-      </div>
-      <div className="hud hud--hint">
-        {typed ? <span className="typed">{typed.replace('x', ' × ')} m<small>Enter to place</small></span> : calibrating ? <span>Type how long that line is in reality</span> : <span>{hintFor(tool, variant, chain, rectStart, view, editRoofHint, several)}</span>}
-      </div>
+      </div>}
+      {building && <div className="hud-bottom">
+        <BuildSummary />
+        <div className="hud hud--hint">
+          {typed ? <span className="typed">{typed.replace('x', ' × ')} m<small>Enter to place</small></span> : calibrating ? <span>Type how long that line is in reality</span> : <span>{hintFor(tool, variant, chain, rectStart, view, editRoofHint, several)}</span>}
+        </div>
+      </div>}
       {view === '3d' && (
         <div className="hud hud--walls">
           <Segmented
@@ -115,9 +131,9 @@ export function Hud() {
           </button>
         </div>
       )}
-      <div className="hud hud--coords">
+      {building && <div className="hud hud--coords">
         {cursor ? `x ${cursor.x.toFixed(2)}  y ${cursor.y.toFixed(2)} m` : `${sim.zones.rooms.length} room${sim.zones.rooms.length === 1 ? '' : 's'}`}
-      </div>
+      </div>}
       <Calibration />
       <FloorPicker />
       <Compass />
@@ -127,6 +143,7 @@ export function Hud() {
 
 /** Floor switcher. In 3D the active floor and everything below it is shown. */
 function FloorPicker() {
+  const building = useStore((s) => s.screen === 'build')
   const levels = useStore((s) => s.house.levels)
   const activeId = useStore((s) => s.activeLevelId)
   const setActive = useStore((s) => s.setActiveLevel)
@@ -139,9 +156,9 @@ function FloorPicker() {
   const showRoof = useStore((s) => s.showRoof)
   const setShowRoof = useStore((s) => s.setShowRoof)
   return (
-    <div className="hud hud--floors">
+    <div className={`hud hud--floors ${building ? '' : 'hud--floors-up'}`}>
       <div className="hud__title">Floors</div>
-      <div className="floor-row-hud">
+      {building && <div className="floor-row-hud">
         <button
           className={`floor-btn floor-btn--roof ${editRoof ? 'is-active' : ''}`}
           onClick={() => setEditRoof(!editRoof)}
@@ -151,7 +168,7 @@ function FloorPicker() {
           <span className="floor-btn__name">Roof</span>
           <span className="floor-btn__meta">{roofCount}</span>
         </button>
-      </div>
+      </div>}
       {[...levels].reverse().map((l, i) => {
         const rooms = sim.zones.rooms.filter((r) => r.levelId === l.id).length
         const isTop = i === 0
@@ -181,9 +198,9 @@ function FloorPicker() {
           </div>
         )
       })}
-      <button className="floor-btn floor-btn--add" onClick={() => addLevel(true)} data-tip="Add a floor on top (copies walls and windows)">
+      {building && <button className="floor-btn floor-btn--add" onClick={() => addLevel(true)} data-tip="Add a floor on top (copies walls and windows)">
         <Plus size={12} /> Add floor
-      </button>
+      </button>}
     </div>
   )
 }

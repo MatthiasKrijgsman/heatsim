@@ -24,8 +24,11 @@ export function SceneOverlay() {
   const outer = new Set(sim.zones.rooms.flatMap((r) => r.exterior.map((c) => c.id)))
   const active = views.find((v) => v.active)
   const visible = new Map(views.map((v) => [v.level.id, v]))
-  const res = scenario === 'on' ? sim.on : sim.off
-  const heating = scenario === 'on' && (sim.on?.heat[t] ?? 0) > 1
+  // Build shows the temperature each room is set to; Results what it is at the playhead.
+  const building = useStore((s) => s.screen === 'build')
+  const res = building ? null : scenario === 'on' ? sim.on : sim.off
+  const running = !building && scenario === 'on'
+  const heating = running && (sim.on?.heat[t] ?? 0) > 1
   // With the roof drawn (full walls, whole house) the room labels would float over it.
   const roofShown = useRoofVisible()
 
@@ -40,13 +43,13 @@ export function SceneOverlay() {
           <Anchor key={r.key} position={[r.label.x, active.elevation + 0.05, r.label.y]}>
             <button
               className={`room-label ${sel ? 'room-label--selected' : ''}`}
-              style={{ pointerEvents: tool === 'select' ? 'auto' : 'none' }}
+              style={{ pointerEvents: building && tool === 'select' ? 'auto' : 'none' }}
               onClick={() => select({ kind: 'room', id: r.key })}
             >
               <span className="room-label__dot" style={{ background: tempCSS(temp, r.setpoint) }} />
               <span className="room-label__name">{r.name}</span>
               {r.ufh && <span className="badge">{r.ufh.surface === 'floor' ? 'Floor' : r.ufh.surface === 'wall' ? 'Wall' : 'Ceiling'} heating</span>}
-              <span className="room-label__temp">{temp.toFixed(1)}°</span>
+              <span className="room-label__temp">{building && !r.heated ? 'unheated' : `${temp.toFixed(1)}°`}</span>
             </button>
           </Anchor>
         )
@@ -58,7 +61,7 @@ export function SceneOverlay() {
       ))}
       {devices.filter((d) => active && !roofShown && d.levelId === active.level.id).map((d) => (
         <Anchor key={d.id} position={[d.position.x, active!.elevation + (d.kind === 'tank' ? 1.9 : 1.4), d.position.y]}>
-          <div className={`tag-pill ${scenario === 'on' && Math.abs(sim.on?.devices[d.id]?.[t] ?? 0) > 1 ? (d.kind === 'airco' && (sim.on?.cooling[t] ?? 0) > 1 ? 'tag-pill--cool' : 'tag-pill--warm') : ''}`}>{DEVICE_LABELS[d.kind]}</div>
+          <div className={`tag-pill ${running && Math.abs(sim.on?.devices[d.id]?.[t] ?? 0) > 1 ? (d.kind === 'airco' && (sim.on?.cooling[t] ?? 0) > 1 ? 'tag-pill--cool' : 'tag-pill--warm') : ''}`}>{DEVICE_LABELS[d.kind]}</div>
         </Anchor>
       ))}
       {sizes &&

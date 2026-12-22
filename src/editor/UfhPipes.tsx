@@ -161,6 +161,7 @@ export function UfhPipes() {
   const views = useLevelViews()
   const scenario = useStore((s) => s.scenario)
   const t = useTimeIndex()
+  const building = useStore((s) => s.screen === 'build')
   const grid = sim.zones.grid
 
   const loops = useMemo(() => {
@@ -180,7 +181,7 @@ export function UfhPipes() {
       {loops.map(({ room, paths }) => {
         const v = visible.get(room.levelId)
         if (!v) return null
-        const out = scenario === 'on' ? (sim.on?.ufh[room.index]?.[t] ?? 0) : 0
+        const out = scenario === 'on' && !building ? (sim.on?.ufh[room.index]?.[t] ?? 0) : 0
         const cap = Math.max(1, sim.losses[room.index]?.ufhCapacity ?? 1)
         const heat = Math.min(1, out / cap)
         const y = v.elevation + 0.035

@@ -24,8 +24,8 @@ export function Floors() {
 }
 
 /**
- * One textured quad covering the zone grid; each texel is coloured by the
- * temperature of the room it belongs to at the current playback time.
+ * One textured quad covering the zone grid. In Results each texel is coloured by
+ * the temperature of its room at the playhead; in Build floors are neutral.
  */
 function LevelFloor({ view, grid, zone }: { view: LevelView; grid: GridDims; zone: Int32Array }) {
   const sim = useSimulation()
@@ -57,7 +57,8 @@ function LevelFloor({ view, grid, zone }: { view: LevelView; grid: GridDims; zon
   useEffect(() => () => texture.dispose(), [texture])
   useEffect(() => () => geometry.dispose(), [geometry])
 
-  const result = scenario === 'on' ? sim.on : sim.off
+  const building = useStore((s) => s.screen === 'build')
+  const result = building ? null : scenario === 'on' ? sim.on : sim.off
   const selectedRoom = selection?.kind === 'room' ? sim.zones.rooms.find((r) => r.key === selection.id)?.index ?? -1 : -1
 
   useEffect(() => {
@@ -103,7 +104,7 @@ function LevelFloor({ view, grid, zone }: { view: LevelView; grid: GridDims; zon
   }, [grid, zone, texture, result, t, sim.zones.rooms, selectedRoom])
 
   const onClick = (e: ThreeEvent<MouseEvent>) => {
-    if (!view.active || tool !== 'select' || e.delta > 4 || useStore.getState().editRoof) return
+    if (!building || !view.active || tool !== 'select' || e.delta > 4 || useStore.getState().editRoof) return
     const i = Math.floor((e.point.x - grid.x0) / grid.cell)
     const j = Math.floor((e.point.z - grid.y0) / grid.cell)
     const z = zone[j * grid.nx + i]

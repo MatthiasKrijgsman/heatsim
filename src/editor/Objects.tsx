@@ -23,7 +23,8 @@ export function useInteractive(kind: InteractiveKind, id: string, enabled: boole
   const select = useStore((s) => s.select)
   const toggle = useStore((s) => s.toggleSelect)
   const editRoof = useStore((s) => s.editRoof)
-  const active = enabled && tool === 'select' && !editRoof
+  const building = useStore((s) => s.screen === 'build')
+  const active = enabled && building && tool === 'select' && !editRoof
   return {
     selected,
     hovered: active && hovered,
@@ -469,7 +470,8 @@ export function Radiators() {
   const views = useLevelViews()
   const sim = useSimulation()
   const t = useTimeIndex()
-  const res = scenario === 'on' ? sim.on : null
+  const building = useStore((s) => s.screen === 'build')
+  const res = scenario === 'on' && !building ? sim.on : null
   return (
     <group>
       {views.map((view) => (
@@ -499,7 +501,8 @@ export function HeatSources() {
   const views = useLevelViews()
   const sim = useSimulation()
   const t = useTimeIndex()
-  const active = scenario === 'on' && (sim.on?.heat[t] ?? 0) > 1
+  const building = useStore((s) => s.screen === 'build')
+  const active = !building && scenario === 'on' && (sim.on?.heat[t] ?? 0) > 1
   const src = sources[0]
   const visible = useMemo(() => new Map(views.map((v) => [v.level.id, v])), [views])
 
