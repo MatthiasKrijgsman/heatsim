@@ -1270,6 +1270,45 @@ function RoofSection() {
   )
 }
 
+/** Rarer shapes: a roof that starts below the ceiling, a flat top, sloped-back gables. */
+function RoofCuts({ section, onChange }: { section: RoofSectionModel; onChange: (p: Partial<RoofSectionModel>) => void }) {
+  const ends = [
+    ['a', 'Sloped start'],
+    ['b', 'Sloped end'],
+  ] as const
+  return (
+    <Advanced label="Low walls, flat top, sloped ends">
+      <NumberField
+        label="Starts below ceiling"
+        value={section.drop ?? 0}
+        step={0.1}
+        min={0}
+        max={12}
+        unit="m"
+        hint="Lowers the roof, so rooms under it get low side walls and sloped ceilings"
+        onChange={(drop) => onChange({ drop: drop || undefined })}
+      />
+      {(section.type === 'gable' || section.type === 'hip') && (
+        <NumberField label="Flat top" value={section.flatTop ?? 0} step={0.1} min={0} max={20} unit="m" hint="Width of a flat strip where the ridge would be" onChange={(flatTop) => onChange({ flatTop: flatTop || undefined })} />
+      )}
+      {section.type === 'gable' &&
+        ends.map(([key, label]) => (
+          <NumberField
+            key={key}
+            label={label}
+            value={Math.round((section.halfHip?.[key] ?? 0) * 100)}
+            step={5}
+            min={0}
+            max={100}
+            unit="%"
+            hint="Half-hip: how much of the gable leans back as roof, from the ridge down"
+            onChange={(v) => onChange({ halfHip: { ...section.halfHip, [key]: v / 100 } })}
+          />
+        ))}
+    </Advanced>
+  )
+}
+
 /** Inspector for one drawn roof section. */
 function RoofInspector({ section }: { section: RoofSectionModel }) {
   const setTool = useStore((s) => s.setTool)
@@ -1288,6 +1327,7 @@ function RoofInspector({ section }: { section: RoofSectionModel }) {
       <InspectorHeader icon={<RoofIcon size={15} />} title="Roof section" onDelete={del} />
       <Section title="Shape">
         <RoofFields value={section} onChange={patch} />
+        {section.type !== 'flat' && <RoofCuts section={section} onChange={patch} />}
         {section.type !== 'flat' && (
           <div className="btn-row">
             <button className="btn" onClick={() => setTool('roofWindow')}>

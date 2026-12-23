@@ -11,6 +11,8 @@ npm run dev
 
 The first screen asks which house it is: a terraced, semi-detached or detached house or an apartment, its building year and its size. It then fills in the walls, insulation, windows, radiators and boiler that were usual at that time. You can also draw from scratch or look at the sample house. *New house* under **My houses** brings this screen back.
 
+HeatSim comes with one real house, *Taveernelaan 7*: a large house from 2004 with a basement and a combined roof, drawn from its floor plans without heating or other devices. It is under **My houses**; once you delete it, it stays away.
+
 | Key | What it does |
 | --- | --- |
 | `V` | Select and move. `⇧`+click selects several things |
@@ -67,6 +69,8 @@ Windows below the garden get a light well and lose part of their light. For a si
 **Surroundings (apartments).** In the Building tab, *Surroundings* sets what is below the lowest floor (ground, a heated apartment, an unheated space or outside air) and above the top floor (the roof, a heated apartment or an unheated loft). The *House* and *Apartment* buttons set both at once. Any outer wall can be marked as a party wall to a heated neighbour or as facing an unheated space; select it and use *Other side*. Those neighbour and unheated temperatures are set in the Climate tab.
 
 **Roof.** The roof is drawn in its own layer. Click **Roof** at the top of the floor picker, or use the roof tool (`F`), and click two corners to draw a rectangular roof section. Each section has its own shape (flat, gable, hip, mansard, shed), pitch, ridge direction, eaves and insulation (slope = heated attic, ceiling = cold loft), and sits on a chosen floor. Overlapping sections combine into L-shapes, a lower garage roof and so on. Floor area with no section above it counts as a flat roof. Select a section to drag it, resize it by its corner handles, or edit it in the inspector. The Building tab lists all sections and holds the defaults for new ones. Roofs show in 3D with *Full walls*, always while editing the roof, and see-through in plan view. Each section's eaves shade the windows directly below them. Esc leaves roof editing.
+
+**Low walls, flat tops and sloped ends.** Under *Low walls, flat top, sloped ends*, a roof section can start below the ceiling. The walls under it then stop at the roof, so rooms get low side walls and sloped ceilings, and count with the volume and surfaces they really have. With insulation at the *slope* a room goes up to the ridge; with *ceiling* it has a flat ceiling at the floor's own height. A lowered roof can also reach past its floor: draw attic rooms on the top floor and lower the roof around them. Gable and hip roofs can have a flat strip instead of a ridge, and either end of a gable can lean back from the ridge (a half-hip).
 
 **Roof that fits.** *Fit a roof to the outline* builds sections over the outer walls of the top floor, also for L- and T-shaped houses. It works with right angles only.
 

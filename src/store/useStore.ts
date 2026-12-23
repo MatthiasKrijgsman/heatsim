@@ -30,7 +30,7 @@ import type { Fix } from '../sim/simulate'
 import { applyFix } from '../sim/sizing'
 import { MIN_BASEMENT_DEPTH, basementDepth, clampOpeningOffset, eq, uid } from '../model/geometry'
 import { fitRoof, sectionOverLevel } from '../model/roof'
-import { readStartHouse } from './houseStorage'
+import { addDefaultHouse, hasSavedHouse, readStartHouse } from './houseStorage'
 
 export type Tool =
   | 'select' | 'wall' | 'room' | 'divider' | 'window' | 'door' | 'radiator' | 'heatSource' | 'device'
@@ -181,6 +181,8 @@ interface Actions {
 let firstVisit = false
 
 function loadInitial(): { id: string; house: House } {
+  firstVisit = !hasSavedHouse()
+  addDefaultHouse()
   try {
     const saved = readStartHouse()
     if (saved) return { id: saved.id, house: normalize(saved.house) }

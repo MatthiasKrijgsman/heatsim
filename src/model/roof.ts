@@ -17,8 +17,14 @@ export interface RoofShape {
   y1: number
   eaves: number
   insulation: RoofSection['insulation']
-  /** world Y where the roof starts (top of the floor's walls) */
+  /** world Y where the roof starts (top of the floor's walls, less the drop) */
   baseY: number
+  /** how far that is below the top of the walls, metres */
+  drop: number
+  /** width of the flat top, metres (0 = a ridge) */
+  flatTop: number
+  /** share of the rise that slopes back at the start and end of the ridge */
+  halfHip: { a: number; b: number }
   pitch: number
   ridgeAlongX: boolean
   /** width across the ridge, length along it (footprint, no eaves) */
@@ -94,7 +100,11 @@ export function sectionShape(house: House, s: RoofSection): RoofShape | null {
     rise = (short / 2) * t
     avgExtraHeight = (rise * (3 * long - short)) / (6 * long)
   }
-  return {
+  const flatTop = s.type === 'gable' || s.type === 'hip' ? Math.max(0, Math.min(s.type === 'hip' ? Math.min(dx, dy) : span, s.flatTop ?? 0)) : 0
+  const cut = (f?: number) => (s.type === 'gable' ? Math.max(0, Math.min(1, f ?? 0)) : 0)
+  const halfHip = { a: cut(s.halfHip?.a), b: cut(s.halfHip?.b) }
+  const drop = Math.max(0, s.drop ?? 0)
+  const shape: RoofShape = {
     id: s.id,
     levelId: s.levelId,
     type: s.type,
@@ -104,7 +114,10 @@ export function sectionShape(house: House, s: RoofSection): RoofShape | null {
     y1,
     eaves: Math.max(0, s.eaves),
     insulation: s.insulation,
-    baseY: levelElevation(house.levels, s.levelId) + level.height,
+    baseY: levelElevation(house.levels, s.levelId) + level.height - drop,
+    drop,
+    flatTop,
+    halfHip,
     pitch,
     ridgeAlongX,
     span,
@@ -115,6 +128,108 @@ export function sectionShape(house: House, s: RoofSection): RoofShape | null {
     slopeFactor,
     avgExtraHeight,
     endWallArea,
+  }
+  if (flatTop > 0) shape.rise -= (flatTop / 2) * t
+  if (flatTop > 0 || halfHip.a > 0 || halfHip.b > 0) {
+    // No simple formula for these: average over a grid of points.
+    const n = 40
+    let sum = 0
+    let surface = 0
+    for (let i = 0; i < n; i++)
+      for (let j = 0; j < n; j++) {
+        const at = roofSurfaceAt(shape, { x: x0 + ((i + 0.5) / n) * dx, y: y0 + ((j + 0.5) / n) * dy })
+        sum += at.height
+        surface += at.factor
+      }
+    shape.avgExtraHeight = sum / (n * n)
+    shape.slopeFactor = surface / (n * n)
+  }
+  return shape
+}
+
+/** One slope as a plane: height above the eaves line = a·u + b·v + c, with u along the ridge and v across it. */
+export interface RoofPlane {
+  a: number
+  b: number
+  c: number
+}
+
+/** A roof's slopes. Its surface is the lowest of them at every point. The order is that of the faces in roofGeometry. */
+export function roofPlanes(r: RoofShape): RoofPlane[] {
+  const t = Math.tan(r.pitch)
+  const [u0, u1, v0, v1] = r.ridgeAlongX ? [r.x0, r.x1, r.y0, r.y1] : [r.y0, r.y1, r.x0, r.x1]
+  const lowV = (k: number, c = 0): RoofPlane => ({ a: 0, b: k, c: c - k * v0 })
+  const highV = (k: number, c = 0): RoofPlane => ({ a: 0, b: -k, c: c + k * v1 })
+  const lowU = (k: number, c = 0): RoofPlane => ({ a: k, b: 0, c: c - k * u0 })
+  const highU = (k: number, c = 0): RoofPlane => ({ a: -k, b: 0, c: c + k * u1 })
+  const top: RoofPlane[] = r.flatTop > 0 ? [{ a: 0, b: 0, c: r.rise }] : []
+  switch (r.type) {
+    case 'flat':
+      return [{ a: 0, b: 0, c: 0 }]
+    case 'shed':
+      return [lowV(t)]
+    case 'mansard': {
+      const k = Math.tan(MANSARD_STEEP)
+      const c = r.breakRise - r.breakIn * t
+      return [lowV(k), highV(k), lowV(t, c), highV(t, c)]
+    }
+    case 'hip':
+      return u1 - u0 >= v1 - v0 ? [lowV(t), highV(t), highU(t), lowU(t), ...top] : [highU(t), lowU(t), lowV(t), highV(t), ...top]
+    case 'gable': {
+      const full = (r.span / 2) * t
+      return [
+        lowV(t),
+        highV(t),
+        ...(r.halfHip.a > 0 ? [lowU(t, full * (1 - r.halfHip.a))] : []),
+        ...(r.halfHip.b > 0 ? [highU(t, full * (1 - r.halfHip.b))] : []),
+        ...top,
+      ]
+    }
+  }
+}
+
+/** Height above the eaves line at a plan point, and the roof surface there per m² of plan. */
+export function roofSurfaceAt(r: RoofShape, p: Vec2, planes = roofPlanes(r)): { height: number; factor: number } {
+  const [u, v] = r.ridgeAlongX ? [p.x, p.y] : [p.y, p.x]
+  let height = Infinity
+  let factor = 1
+  for (const q of planes) {
+    const h = q.a * u + q.b * v + q.c
+    if (h >= height) continue
+    height = h
+    factor = Math.hypot(1, q.a, q.b)
+  }
+  return { height, factor }
+}
+
+export interface RoofAbove {
+  /** index into the shapes */
+  index: number
+  /** metres above the floor */
+  height: number
+  factor: number
+}
+
+/**
+ * For houses with a roof that starts below the ceiling: looks up the roof over a point of a floor, the highest
+ * where sections overlap. Such a roof can reach down past the floor it belongs to. Null for all other houses,
+ * where no roof cuts into a room.
+ */
+export function roofLookup(house: Pick<House, 'levels'>, shapes: RoofShape[]): ((level: number, p: Vec2) => RoofAbove | null) | null {
+  if (!shapes.some((s) => s.drop > 0)) return null
+  const all = shapes.map((shape, index) => ({ shape, index, planes: roofPlanes(shape), level: house.levels.findIndex((l) => l.id === shape.levelId) }))
+  const byLevel = house.levels.map((l, i) => ({ floor: levelElevation(house.levels, l.id), list: all.filter((s) => s.level === i || (s.level > i && s.shape.drop > 0)) }))
+  const edge = 0.02
+  return (level, p) => {
+    let best: RoofAbove | null = null
+    const { floor, list } = byLevel[level]
+    for (const { shape: s, index, planes } of list) {
+      if (p.x < s.x0 - edge || p.x > s.x1 + edge || p.y < s.y0 - edge || p.y > s.y1 + edge) continue
+      const at = roofSurfaceAt(s, p, planes)
+      const height = Math.max(0, s.baseY + at.height - floor)
+      if (!best || height > best.height) best = { index, height, factor: at.factor }
+    }
+    return best
   }
 }
 

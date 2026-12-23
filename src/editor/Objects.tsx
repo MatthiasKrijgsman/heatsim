@@ -1,9 +1,11 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo } from 'react'
+import * as THREE from 'three'
 import { Edges, Line } from '@react-three/drei'
 import type { ThreeEvent } from '@react-three/fiber'
 import type { HeatSource, HeatSourceType, Level, Opening, Radiator, Vec2, Wall } from '../model/types'
 import { isElectricRadiator } from '../model/defaults'
-import { basementDepth, levelElevation, openingSpan, wallLength } from '../model/geometry'
+import { basementDepth, leftNormal, levelElevation, openingSpan, pointOnWall, wallLength } from '../model/geometry'
+import { roofLookup, roofShapes } from '../model/roof'
 import { useStore } from '../store/useStore'
 import { useSimulation, useTimeIndex } from '../store/useSimulation'
 import { ACCENT, WALL_STYLES, WARM } from '../ui/colors'
@@ -107,7 +109,81 @@ function splitAtGround(pieces: Piece[], line: number): Piece[] {
   })
 }
 
-function WallMesh({ wall, openings, view, plan }: { wall: Wall; openings: Opening[]; view: LevelView; plan: boolean }) {
+/** Height of the roof above the floor along a wall: at its left face, its right face, per 5 cm. */
+type WallRoof = { step: number; left: number[]; right: number[]; max: number }
+
+const alongRoof = (r: WallRoof, side: number[], u: number) => {
+  const i = Math.max(0, Math.min(side.length - 1.001, u / r.step))
+  const k = Math.floor(i)
+  return side[k] + (side[k + 1] - side[k]) * (i - k)
+}
+
+/** The roof over a wall, when it starts below the ceiling and cuts the wall off. */
+function roofOverWall(wall: Wall, at: (p: Vec2) => number, height: number): WallRoof | null {
+  const L = wallLength(wall)
+  const t = wall.thickness
+  const n = leftNormal(wall.a, wall.b)
+  const count = Math.max(2, Math.ceil((L + t) / 0.05))
+  const step = (L + t) / count
+  const line = (d: number) => {
+    const raw = Array.from({ length: count + 1 }, (_, i) => {
+      const p = pointOnWall(wall, i * step - t / 2)
+      return Math.min(height, at({ x: p.x + n.x * d, y: p.y + n.y * d }))
+    })
+    // Where a higher roof begins, the wall steps up under that roof, not just before it.
+    return raw.map((h, i) => [raw[i - 1] ?? h, raw[i + 1] ?? h].reduce((low, x) => (h - x > 0.2 ? Math.min(low, x) : low), h))
+  }
+  const left = line(t / 2)
+  const right = line(-t / 2)
+  if (Math.min(...left, ...right) >= height - 1e-3) return null
+  return { step, left, right, max: Math.max(...left, ...right) }
+}
+
+/** A wall piece whose top follows the roof. Null when nothing cuts it; no geometry when the roof takes all of it. */
+function slopedPiece(p: Piece, wall: Wall, roof: WallRoof): { geometry: THREE.BufferGeometry | null } | null {
+  const half = wallLength(wall) / 2
+  const [u0, u1, v0, v1] = [p.x - p.w / 2, p.x + p.w / 2, p.y - p.h / 2, p.y + p.h / 2]
+  const shift = half + wall.thickness / 2
+  const all = [u0]
+  for (let k = Math.ceil((u0 + shift) / roof.step + 0.01); k * roof.step - shift < u1 - 1e-4; k++) all.push(k * roof.step - shift)
+  all.push(u1)
+  const rows = all.map((u) => {
+    const l = alongRoof(roof, roof.left, u + shift)
+    const r = alongRoof(roof, roof.right, u + shift)
+    // Where the roof already cuts one face away below this piece, leave out the sliver that is left of the other.
+    return l < v0 || r < v0 ? { u, l: v0, r: v0 } : { u, l: Math.min(v1, l), r: Math.min(v1, r) }
+  })
+  if (rows.every((q) => q.l > v1 - 1e-4 && q.r > v1 - 1e-4)) return null
+  if (rows.every((q) => q.l < v0 + 1e-3 && q.r < v0 + 1e-3)) return { geometry: null }
+  // Only keep the points where the slope changes.
+  const kept = [rows[0]]
+  for (let i = 1; i < rows.length - 1; i++) {
+    const [a, b, c] = [kept[kept.length - 1], rows[i], rows[i + 1]]
+    const f = (b.u - a.u) / (c.u - a.u)
+    if (Math.abs(a.l + (c.l - a.l) * f - b.l) > 1e-3 || Math.abs(a.r + (c.r - a.r) * f - b.r) > 1e-3) kept.push(b)
+  }
+  kept.push(rows[rows.length - 1])
+  // Local z points to the wall's left.
+  const z = wall.thickness / 2
+  const pos: number[] = []
+  const quad = (...q: [number, number, number][]) => pos.push(...q[0], ...q[1], ...q[2], ...q[0], ...q[2], ...q[3])
+  for (let i = 0; i < kept.length - 1; i++) {
+    const [a, b] = [kept[i], kept[i + 1]]
+    quad([a.u, v0, z], [b.u, v0, z], [b.u, b.l, z], [a.u, a.l, z])
+    quad([b.u, v0, -z], [a.u, v0, -z], [a.u, a.r, -z], [b.u, b.r, -z])
+    quad([a.u, a.l, z], [b.u, b.l, z], [b.u, b.r, -z], [a.u, a.r, -z])
+  }
+  const [s, e] = [kept[0], kept[kept.length - 1]]
+  quad([s.u, v0, -z], [s.u, v0, z], [s.u, s.l, z], [s.u, s.r, -z])
+  quad([e.u, v0, z], [e.u, v0, -z], [e.u, e.r, -z], [e.u, e.l, z])
+  quad([s.u, v0, -z], [e.u, v0, -z], [e.u, v0, z], [s.u, v0, z])
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+  geometry.computeVertexNormals()
+  return { geometry }
+}
+
+function WallMesh({ wall, openings, view, plan, roof }: { wall: Wall; openings: Opening[]; view: LevelView; plan: boolean; roof: WallRoof | null }) {
   const { selected, hovered, handlers } = useInteractive('wall', wall.id, view.active)
   const L = wallLength(wall)
   const angle = Math.atan2(wall.b.y - wall.a.y, wall.b.x - wall.a.x)
@@ -127,6 +203,9 @@ function WallMesh({ wall, openings, view, plan }: { wall: Wall; openings: Openin
     },
     [wall, openings, view.displayHeight, view.level, plan],
   )
+  const sloped = useMemo(() => pieces.map((p) => (roof ? slopedPiece(p, wall, roof) : null)), [pieces, wall, roof])
+  useEffect(() => () => sloped.forEach((s) => s?.geometry?.dispose()), [sloped])
+  const pickHeight = Math.min(view.displayHeight, roof?.max ?? Infinity)
   if (wall.open)
     return (
       <group position={mid} rotation={[0, -angle, 0]}>
@@ -148,17 +227,17 @@ function WallMesh({ wall, openings, view, plan }: { wall: Wall; openings: Openin
     )
   return (
     <group position={mid} rotation={[0, -angle, 0]}>
-      {pieces.map((p, i) => (
-        <mesh key={i} position={[p.x, p.y + grow / 2, 0]} castShadow receiveShadow>
-          <boxGeometry args={[p.w + grow, p.h + grow, wall.thickness + grow]} />
+      {pieces.map((p, i) => sloped[i] && !sloped[i].geometry ? null : (
+        <mesh key={i} position={sloped[i] ? [0, 0, 0] : [p.x, p.y + grow / 2, 0]} geometry={sloped[i]?.geometry ?? undefined} castShadow receiveShadow>
+          {!sloped[i] && <boxGeometry args={[p.w + grow, p.h + grow, wall.thickness + grow]} />}
           <meshStandardMaterial color={colorOf(p.above ? 'outside' : wall.exposure)} roughness={0.9} metalness={0} />
           <Edges threshold={20} color={selected ? ACCENT : p.above ? WALL_STYLES.outside.edge : style.edge} />
         </mesh>
       ))}
       {/* Invisible, fatter pick target: thin walls are easy to hit, especially in plan view. */}
       {view.active && (
-        <mesh position={[0, view.displayHeight / 2, 0]} {...handlers}>
-          <boxGeometry args={[L + wall.thickness, view.displayHeight + 0.02, hitDepth]} />
+        <mesh position={[0, pickHeight / 2, 0]} {...handlers}>
+          <boxGeometry args={[L + wall.thickness, pickHeight + 0.02, hitDepth]} />
           <meshBasicMaterial transparent opacity={0} depthWrite={false} colorWrite={false} />
         </mesh>
       )}
@@ -174,6 +253,7 @@ export function OpeningMesh({
   ghost = false,
   invalid = false,
   outwardSign = 0,
+  roof = null,
 }: {
   opening: Opening
   wall: Wall
@@ -183,6 +263,8 @@ export function OpeningMesh({
   invalid?: boolean
   /** +1 when outside is on the wall's left (local +z), −1 on its right, 0 if unknown */
   outwardSign?: number
+  /** a roof that cuts the wall off */
+  roof?: WallRoof | null
 }) {
   const { selected, hovered, handlers } = useInteractive('opening', opening.id, view.active && !ghost)
   const L = wallLength(wall)
@@ -190,7 +272,8 @@ export function OpeningMesh({
   const span = openingSpan(wall, opening)
   const w = span.end - span.start
   const x = span.center - L / 2
-  const top = Math.min(opening.sill + opening.height, view.level.height)
+  const roofTop = roof ? Math.min(...[roof.left, roof.right].flatMap((s) => [span.start, span.end].map((u) => alongRoof(roof, s, u + wall.thickness / 2)))) : Infinity
+  const top = Math.min(opening.sill + opening.height, view.level.height, roofTop)
   const visTop = Math.min(top, view.displayHeight)
   const h = Math.max(0, visTop - opening.sill)
   const isWindow = opening.kind === 'window'
@@ -332,6 +415,20 @@ export function Walls() {
     return m
   }, [openings])
   const none: Opening[] = useMemo(() => [], [])
+  const house = useStore((s) => s.house)
+  const cuts = useMemo(() => {
+    const out = new Map<string, WallRoof>()
+    const at = roofLookup(house, roofShapes(house))
+    if (!at) return out
+    const height = new Map(house.levels.map((l) => [l.id, l.height]))
+    const index = new Map(house.levels.map((l, i) => [l.id, i]))
+    for (const w of house.walls) {
+      // Just below the roof, so the two surfaces don't flicker through each other.
+      const r = roofOverWall(w, (p) => Math.max(0, (at(index.get(w.levelId)!, p)?.height ?? Infinity) - 0.05), height.get(w.levelId)!)
+      if (r) out.set(w.id, r)
+    }
+    return out
+  }, [house])
   // Which side of each opening's wall is outside (for drawing canopies on the right face).
   const sim = useSimulation()
   const outward = useMemo(() => {
@@ -356,11 +453,11 @@ export function Walls() {
         return (
           <group key={view.level.id} position={[0, view.elevation, 0]}>
             {levelWalls.map((w) => (
-              <WallMesh key={w.id} wall={w} openings={byWall.get(w.id) ?? none} view={view} plan={plan} />
+              <WallMesh key={w.id} wall={w} openings={byWall.get(w.id) ?? none} view={view} plan={plan} roof={cuts.get(w.id) ?? null} />
             ))}
             {levelWalls.flatMap((w) =>
               (byWall.get(w.id) ?? []).map((o) => (
-                <OpeningMesh key={o.id} opening={o} wall={w} view={view} plan={plan} outwardSign={outward.get(o.id) ?? 0} />
+                <OpeningMesh key={o.id} opening={o} wall={w} view={view} plan={plan} outwardSign={outward.get(o.id) ?? 0} roof={cuts.get(w.id) ?? null} />
               )),
             )}
             {selectedWall && (

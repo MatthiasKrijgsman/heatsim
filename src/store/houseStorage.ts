@@ -1,5 +1,6 @@
 import type { House, Vec2 } from '../model/types'
 import { uid } from '../model/geometry'
+import { taveernelaan7 } from '../model/taveernelaan'
 import { detectZones } from '../sim/zones'
 
 /**
@@ -14,6 +15,9 @@ const CURRENT_KEY = 'heatsim.current'
 /** One house and one list of variants, before there could be several houses. */
 const OLD_HOUSE = 'heatsim.house.v1'
 const OLD_VARIANTS = 'heatsim.variants.v1'
+/** Set once the house that comes with the app was added, so that it stays away after it is deleted. */
+const DEFAULT_ADDED = 'heatsim.default-house'
+export const DEFAULT_HOUSE = 'taveernelaan-7'
 
 export const docKey = (id: string) => DOC + id
 export const variantsKey = (id: string) => VARIANTS + id
@@ -117,6 +121,15 @@ function move(from: string, to: string): boolean {
   }
   erase(from)
   return true
+}
+
+export const hasSavedHouse = () => savedIds().length > 0 || read(OLD_HOUSE) !== null
+
+/** Put the house that comes with the app among the saved ones, once per browser. */
+export function addDefaultHouse() {
+  if (read(DEFAULT_ADDED) !== null) return
+  // Tried again next time when there is no room now.
+  if (read(docKey(DEFAULT_HOUSE)) !== null || write(docKey(DEFAULT_HOUSE), JSON.stringify(taveernelaan7()))) write(DEFAULT_ADDED, '1')
 }
 
 /** The house to start with: the one this tab had open, else the last one used or edited. Null when nothing is saved. */

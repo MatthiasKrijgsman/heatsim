@@ -172,6 +172,7 @@ export function transformHouse(h: House, make: (cx: number, cy: number) => PlanT
       return {
         ...turned,
         ridge: quarter && r.ridge !== 'auto' ? (r.ridge === 'x' ? 'y' : 'x') : r.ridge,
+        ...(r.halfHip && swap ? { halfHip: { a: r.halfHip.b, b: r.halfHip.a } } : {}),
         ends: r.ends && swap ? { ...r.ends, a: r.ends.b, b: r.ends.a } : r.ends,
       }
     }),
