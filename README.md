@@ -9,7 +9,7 @@ npm run dev
 
 ## Using it
 
-The first screen asks which house it is: a terraced, semi-detached or detached house or an apartment, its building year and its size. It then fills in the walls, insulation, windows, radiators and boiler that were usual at that time. You can also draw from scratch or look at the sample house. **New house** in the top bar brings this screen back.
+The first screen asks which house it is: a terraced, semi-detached or detached house or an apartment, its building year and its size. It then fills in the walls, insulation, windows, radiators and boiler that were usual at that time. You can also draw from scratch or look at the sample house. *New house* under **My houses** brings this screen back.
 
 | Key | What it does |
 | --- | --- |
@@ -23,7 +23,17 @@ The first screen asks which house it is: a terraced, semi-detached or detached h
 | Mouse | Left-drag empty space: orbit (3D) or pan (plan) · middle-drag: pan · scroll: zoom |
 | Other | `B` Build / Results · `P` 3D / plan · `PageUp`/`PageDown` switch floor · `Space` play/pause in Results · `⌘Z` / `⇧⌘Z` undo/redo · `⌘A` select the floor · `⌘D` duplicate · `⌫` delete |
 
+`⌘O` opens *My houses* and `⌘S` saves right away.
+
 Hold `⇧` while drawing to bypass snapping. The snap button in the toolbar cycles the grid size.
+
+## My houses
+
+**My houses** in the top bar shows every saved house with a small plan, its size and when it was last edited. Click a plan to open that house, or a name to change it. The buttons on a card make a copy, save the house to a file (`.heatsim.json`) or delete it; a deleted house can be put back until you close the list. *Open a file* adds houses from files next to the ones you have.
+
+There is no save button to remember: every edit is saved to the house that is open, and the top bar says *Saved*. Each house has its own variants. Undo goes back to the moment you opened the house.
+
+Houses are kept in this browser, on this device. Browsers allow about 5 MB, enough for hundreds of drawn houses, but a plan image or a year of real weather or prices takes a few hundred kB. When a house no longer fits, the top bar says *Not saved*, and you can't leave that house until you have made room or saved it to a file.
 
 ## Build and Results
 
@@ -136,18 +146,18 @@ Everything below is in the Add menu (`E`).
 
 ## Tests
 
-`npm test` runs the checks on the simulation, prices, editing and starter houses (`tests/`).
+`npm test` runs the checks on the simulation, prices, editing, saved houses and starter houses (`tests/`).
 
 ## Code map
 
 ```
 src/model/      types.ts (House = everything persisted), defaults.ts (presets, sample), geometry.ts (snapping, projection, levels, openings)
 src/sim/        zones.ts → simulate.ts, physics.ts, ground.ts (pure functions, no React)
-src/store/      useStore.ts (zustand: house + undo history + UI state), useSimulation.ts (memoised run)
+src/store/      useStore.ts (zustand: house + undo history + UI state), useLibrary.ts + houseStorage.ts (saved houses), useSimulation.ts (memoised run)
 src/editor/     Scene, Floors (temperature texture per floor), Objects (walls with openings, radiators, source), ToolLayer (drawing/dragging),
                 display.ts (which floors are visible and how tall), overlay (DOM labels)
 src/ui/         Chrome (top bar, tools), AddMenu + addItems (everything that can be added), RightPanel + *Inspectors, EnergyTab,
-                BuildSummary, ResultsPanel + AnnualPanel, StartDialog, DecideDialog, ReportDialog
+                BuildSummary, ResultsPanel + AnnualPanel, StartDialog, HousesDialog, DecideDialog, ReportDialog
 ```
 
 ### Adding a new object type
@@ -157,4 +167,4 @@ src/ui/         Chrome (top bar, tools), AddMenu + addItems (everything that can
 3. Render it in `src/editor/Objects.tsx`, add a tool in `ToolLayer.tsx` and an entry in `ui/addItems.tsx`, and add an inspector that `ui/RightPanel.tsx` routes to.
 4. If saved files need changing, migrate older saves in `normalize()` (`src/store/useStore.ts`). Older saves are upgraded there: v1 had a single storey and no openings; v2 had one air-change rate and no sun settings; v3 had no surroundings, roof shapes, window shading or schedule; v6 had only fully sunken basements.
 
-Projects are saved to `localStorage` automatically. Use the top bar to export or import them as `.heatsim.json`.
+Houses are saved to `localStorage` automatically, each under its own key (`src/store/houseStorage.ts`, `useLibrary.ts`).

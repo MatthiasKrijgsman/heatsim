@@ -30,6 +30,7 @@ import type { Fix } from '../sim/simulate'
 import { applyFix } from '../sim/sizing'
 import { MIN_BASEMENT_DEPTH, basementDepth, clampOpeningOffset, eq, uid } from '../model/geometry'
 import { fitRoof, sectionOverLevel } from '../model/roof'
+import { readStartHouse } from './houseStorage'
 
 export type Tool =
   | 'select' | 'wall' | 'room' | 'divider' | 'window' | 'door' | 'radiator' | 'heatSource' | 'device'
@@ -40,9 +41,8 @@ export type ViewMode = '3d' | 'plan'
 export type Scenario = 'on' | 'off'
 export type PanelTab = 'inspector' | 'building' | 'energy' | 'simulation'
 /** Full-screen helpers over the editor. */
-export type Dialog = 'start' | 'decide' | 'report' | null
+export type Dialog = 'start' | 'houses' | 'decide' | 'report' | null
 
-const STORAGE_KEY = 'heatsim.house.v1'
 /** Version written by normalize(); saves and exports up to this version can be opened. */
 export const HOUSE_VERSION = 7
 const HISTORY_LIMIT = 100
@@ -168,26 +168,27 @@ interface Actions {
   upsertRoomTag: (tag: Partial<RoomTag> & { position: Vec2; levelId: string }, tagId?: string) => void
   deleteSelection: () => void
   rename: (name: string) => void
+  /** replace the contents of the open house (one undo step) */
   loadHouse: (h: House) => void
-  newHouse: () => void
-  loadSample: () => void
+  /**
+   * Show another house, with no undo history. It has to be normalized. Only useLibrary calls this, which keeps
+   * track of where the house is saved. `keepView` is for a newer version of the same house.
+   */
+  openHouse: (h: House, keepView?: boolean) => void
 }
 
 /** True when the app opens with nothing saved yet. */
 let firstVisit = false
 
-function loadInitial(): House {
+function loadInitial(): { id: string; house: House } {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
-    if (raw) {
-      const h = JSON.parse(raw)
-      if (h && Array.isArray(h.walls)) return normalize(h)
-    }
+    const saved = readStartHouse()
+    if (saved) return { id: saved.id, house: normalize(saved.house) }
   } catch {
-    /* ignore corrupt storage */
+    /* ignore a damaged save; it is left as it is */
   }
   firstVisit = true
-  return sampleHouse()
+  return { id: uid('h'), house: sampleHouse() }
 }
 
 type AnyHouse = Omit<Partial<House>, 'building'> & {
@@ -306,7 +307,24 @@ function withoutWalls(h: House, drop: (w: Wall) => boolean): House {
   return { ...h, walls: h.walls.filter((w) => !removed.has(w.id)), openings: h.openings.filter((o) => !removed.has(o.wallId)) }
 }
 
-const initialHouse = loadInitial()
+const initial = loadInitial()
+const initialHouse = initial.house
+/** Id under which the first house is saved (see useLibrary). */
+export const startId = initial.id
+
+/** The editor state that goes with showing another house. */
+const freshView = (h: House) => ({
+  selection: null,
+  group: [],
+  hover: null,
+  editRoof: false,
+  tool: 'select' as const,
+  variant: null,
+  timeIndex: 0,
+  screen: 'build' as const,
+  playing: false,
+  activeLevelId: h.levels[h.levels.length - 1].id,
+})
 
 export const useStore = create<State & Actions>()((set, get) => ({
   house: initialHouse,
@@ -684,25 +702,16 @@ export const useStore = create<State & Actions>()((set, get) => ({
   rename: (name) => get().commit((h) => ({ ...h, name })),
   loadHouse: (house) => {
     const h = normalize(house)
+    set((s) => ({ house: h, past: [...s.past, s.house].slice(-HISTORY_LIMIT), future: [], ...freshView(h) }))
+  },
+  openHouse: (house, keepView) =>
     set((s) => ({
-      house: h,
-      past: [...s.past, s.house].slice(-HISTORY_LIMIT),
+      house,
+      past: [],
       future: [],
-      selection: null,
-      group: [],
-      editRoof: false,
-      tool: 'select',
-      timeIndex: 0,
-      screen: 'build',
-      playing: false,
-      activeLevelId: h.levels[h.levels.length - 1].id,
-    }))
-  },
-  newHouse: () => {
-    get().loadHouse(emptyHouse())
-    set({ tool: 'wall' })
-  },
-  loadSample: () => get().loadHouse(sampleHouse()),
+      gestureStart: null,
+      ...(keepView ? { selection: null, group: [], hover: null, ...keepLevel(house, s.activeLevelId) } : freshView(house)),
+    })),
 }))
 
 /** Is this wall on the outside of its floor? (One of its two sides is open air on that floor.) */
@@ -730,17 +739,3 @@ function keepLevel(h: House, active: string): { activeLevelId?: string } {
 export function useActiveLevel(): Level {
   return useStore((s) => s.house.levels.find((l) => l.id === s.activeLevelId) ?? s.house.levels[0])
 }
-
-// Persist the house (debounced).
-let saveTimer: ReturnType<typeof setTimeout> | undefined
-useStore.subscribe((s, prev) => {
-  if (s.house === prev.house) return
-  clearTimeout(saveTimer)
-  saveTimer = setTimeout(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(s.house))
-    } catch {
-      /* storage full or unavailable */
-    }
-  }, 300)
-})

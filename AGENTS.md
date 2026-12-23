@@ -27,7 +27,7 @@ Vite 8, React 19, TypeScript 7 (strict, `tsc -b`), three.js 0.187 with @react-th
 src/
   model/    pure data: types, defaults/factories, 2D geometry, roof shapes and faces, gas units, group edits (edit), extensions (addons), starter houses
   sim/      pure physics: zone detection, thermal network, solar, shade, climate, weather, prices, sizing + fixes, upgrades, annual run (+ worker)
-  store/    zustand store (house + UI state, undo/redo, persistence), simulation memo, annual runner, saved variants
+  store/    zustand store (house + UI state, undo/redo, opening houses), the saved houses (houseStorage, useLibrary), simulation memo, annual runner, saved variants
   editor/   react-three-fiber scene: walls/openings/radiators, roof + PV, floors, UFH pipes, tools, dragging
   ui/       DOM panels: toolbar, Add menu, HUD, right-hand tabs and inspectors, results panel, dialogs, charts, controls
 ```
@@ -58,9 +58,16 @@ Layering: `model` ← `sim` ← `store` ← `editor`/`ui`. Keep `model/` and `si
 - Never `set({ house })` directly from components.
 - UI-only state (screen, tool, selection, hover, view, active level) sits beside `house` in the same store and is not undoable.
 
+### Saved houses
+
+- `store/houseStorage.ts` knows the localStorage keys; `store/useLibrary.ts` is the only place that adds, opens, renames, copies or deletes houses. The open house saves itself 300 ms after an edit.
+- `heatsim.houses.<id>` holds a house, `heatsim.variants.of.<id>` its variants, and `heatsim.houses-index.v1` what the *My houses* dialog lists. The index is rebuilt from the documents when it is missing or behind.
+- `loadHouse` replaces the contents of the open house (undoable, used by variants). To start another house use `useLibrary`'s `add` or `open`, which clear the undo history so that undo can't put one house into another's save.
+- Storage can be full. `open` and `add` return false when the open house has edits that can't be saved; show `StorageNotice` in any dialog that calls them.
+
 ### Changing the data model
 
-`House` is versioned (currently `version: 7`) and saved to localStorage under `heatsim.house.v1`. When you add or rename fields:
+`House` is versioned (currently `version: 7`) and saved to localStorage, one document per house (see *Saved houses*). When you add or rename fields:
 
 1. Add them to `model/types.ts`.
 2. Give them defaults in `model/defaults.ts`, both in the constants and in `sampleHouse()` / `emptyHouse()` where relevant.
