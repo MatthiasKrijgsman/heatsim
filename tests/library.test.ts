@@ -40,6 +40,8 @@ const names = (lib: { houses: { name: string }[] }) => lib.houses.map((m) => m.n
 
 beforeEach(() => {
   local = new FakeStorage()
+  // Most tests are about the user's own houses, without the one that comes with the app.
+  local.setItem('heatsim.default-house', '1')
   // An autosave still waiting in one test must not land in the next.
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 })
@@ -50,6 +52,21 @@ describe('saved houses', () => {
     expect(store().dialog).toBe('start')
     lib().add(named('Mine'))
     expect(names(lib())).toEqual(['Mine'])
+  })
+  it('comes with Taveernelaan 7, also next to houses that were there already', async () => {
+    local.data.clear()
+    const first = await start()
+    expect(first.store().dialog).toBe('start')
+    expect(first.store().house.name).toBe('Taveernelaan 7')
+    local.data.clear()
+    local.setItem('heatsim.house.v1', JSON.stringify(named('Mine')))
+    const { store, lib } = await start()
+    expect(store().dialog).toBe(null)
+    expect(store().house.name).toBe('Mine')
+    expect(names(lib())).toEqual(['Mine', 'Taveernelaan 7'])
+    // Deleted is deleted.
+    lib().remove('taveernelaan-7')
+    expect(names((await start()).lib())).toEqual(['Mine'])
   })
   it('carries over the house and variants from before there were several', async () => {
     local.setItem('heatsim.house.v1', JSON.stringify(named('Old one')))

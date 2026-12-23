@@ -1,5 +1,5 @@
 import type { Dormer, PvArray, RoofEndKey, RoofWindow, Vec2 } from './types'
-import { MANSARD_STEEP, type RoofShape } from './roof'
+import { MANSARD_STEEP, roofPlanes, type RoofPlane, type RoofShape } from './roof'
 
 /**
  * Explicit geometry of a roof section: its faces (for drawing, placing PV
@@ -85,7 +85,56 @@ function polyArea(poly: V3[]): number {
   return Math.hypot(a[0], a[1], a[2]) / 2
 }
 
+/** Part of a convex polygon where `side` is not negative. */
+function clip<P extends number[]>(poly: P[], side: (p: P) => number): P[] {
+  const out: P[] = []
+  poly.forEach((p, i) => {
+    const q = poly[(i + 1) % poly.length]
+    const sp = side(p)
+    const sq = side(q)
+    if (sp >= -1e-9) out.push(p)
+    if ((sp > 1e-9 && sq < -1e-9) || (sp < -1e-9 && sq > 1e-9)) out.push(p.map((x, k) => x + ((q[k] - x) * sp) / (sp - sq)) as P)
+  })
+  return out
+}
+
 export function roofGeometry(r: RoofShape): RoofGeometry {
+  const g = r.flatTop > 0 || r.halfHip.a > 0 || r.halfHip.b > 0 ? cutGeometry(r) : plainGeometry(r)
+  if (!r.drop) return g
+  // The floor's own walls close the roof up to their top.
+  const top = r.baseY + r.drop
+  return { ...g, ends: g.ends.map((e) => ({ ...e, poly: clip(e.poly, (p) => p[1] - top) })).flatMap((e) => (e.poly.length < 3 ? [] : [{ ...e, area: polyArea(e.poly) }])) }
+}
+
+/** Gable and hip roofs with a flat top or sloped-back ends: every face is the part of the plan where its slope is the lowest. */
+function cutGeometry(r: RoofShape): RoofGeometry {
+  const e = r.eaves
+  const planes = roofPlanes(r)
+  const [u0, u1, v0, v1] = r.ridgeAlongX ? [r.x0, r.x1, r.y0, r.y1] : [r.y0, r.y1, r.x0, r.x1]
+  const W = (u: number, v: number, h: number): V3 => (r.ridgeAlongX ? [u, r.baseY + h, v] : [v, r.baseY + h, u])
+  const h = (p: RoofPlane, [u, v]: number[]) => p.a * u + p.b * v + p.c
+  const plan: [number, number][] = [[u0 - e, v0 - e], [u1 + e, v0 - e], [u1 + e, v1 + e], [u0 - e, v1 + e]]
+  const faces: RoofFace[] = []
+  for (const p of planes) {
+    const part = planes.reduce((poly, q) => (q === p ? poly : clip(poly, (x) => h(q, x) - h(p, x))), plan)
+    // A slope can disappear, such as a sloped end that would start above the flat top.
+    if (part.length < 3 || polyArea(part.map(([u, v]) => [u, 0, v])) < 1e-6) continue
+    // The first edge has to be the eaves.
+    const mid = part.map((x, k) => h(p, x) + h(p, part[(k + 1) % part.length]))
+    const start = mid.indexOf(Math.min(...mid))
+    faces.push(face(faces.length, [...part.slice(start), ...part.slice(0, start)].map(([u, v]) => W(u, v, h(p, [u, v]))), !p.a && !p.b))
+  }
+  const ends: RoofEnd[] = []
+  if (r.type === 'gable')
+    for (const [key, u] of [['a', u0], ['b', u1]] as const) {
+      const tall: [number, number][] = [[v0, 0], [v1, 0], [v1, r.rise + 1], [v0, r.rise + 1]]
+      const poly = planes.reduce((q, p) => clip(q, ([v, y]) => h(p, [u, v]) - y), tall).map(([v, y]) => W(u, v, y))
+      if (poly.length > 2) ends.push({ key, poly, area: polyArea(poly) })
+    }
+  return { faces, ends, trim: [] }
+}
+
+function plainGeometry(r: RoofShape): RoofGeometry {
   const e = r.eaves
   const t = Math.tan(r.pitch)
   const [u0, u1, v0, v1] = r.ridgeAlongX ? [r.x0, r.x1, r.y0, r.y1] : [r.y0, r.y1, r.x0, r.x1]

@@ -49,6 +49,8 @@ Layering: `model` ← `sim` ← `store` ← `editor`/`ui`. Keep `model/` and `si
 
 `store/useSimulation.ts` memoises `simulate(house, detectZones(house))` on the `house` object identity. Every new house object triggers a re-run, so don't create new house objects needlessly.
 
+**Lowered roofs**: as soon as a roof section has a `drop`, `roofLookup` (`model/roof.ts`) gives the roof height over every point of a floor. Zones then measure walls, volumes and roof surface point by point, and `editor/Objects.tsx` cuts walls off with the same lookup. A roof's surface is always the lowest of its `roofPlanes`, and of overlapping sections the highest counts. Houses without a `drop` take the simpler path with averages.
+
 ## Conventions and gotchas
 
 ### State and undo
@@ -63,6 +65,7 @@ Layering: `model` ← `sim` ← `store` ← `editor`/`ui`. Keep `model/` and `si
 - `store/houseStorage.ts` knows the localStorage keys; `store/useLibrary.ts` is the only place that adds, opens, renames, copies or deletes houses. The open house saves itself 300 ms after an edit.
 - `heatsim.houses.<id>` holds a house, `heatsim.variants.of.<id>` its variants, and `heatsim.houses-index.v1` what the *My houses* dialog lists. The index is rebuilt from the documents when it is missing or behind.
 - `loadHouse` replaces the contents of the open house (undoable, used by variants). To start another house use `useLibrary`'s `add` or `open`, which clear the undo history so that undo can't put one house into another's save.
+- `addDefaultHouse` puts the house that comes with the app (`model/taveernelaan.ts`) among the saved ones, once per browser (`heatsim.default-house`). Changing that file doesn't change copies that were already added.
 - Storage can be full. `open` and `add` return false when the open house has edits that can't be saved; show `StorageNotice` in any dialog that calls them.
 
 ### Changing the data model

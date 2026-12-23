@@ -1,7 +1,7 @@
 import type { Boundary, House, Opening, RoomType, RoomVentilation, UnderfloorSettings, Vec2 } from '../model/types'
 import { OPEN_DIVISION_U, ROOM_TYPES } from '../model/defaults'
 import { basementDepth, distToSegmentSq, leftNormal, openingSpan, pointOnWall, wallLength } from '../model/geometry'
-import { roofShapes } from '../model/roof'
+import { roofLookup, roofShapes } from '../model/roof'
 import { floorBelowU } from './ground'
 import { dormerGeometry, faceOutward, facePoint, roofGeometry } from '../model/roofGeometry'
 
@@ -363,6 +363,9 @@ export function detectZones(house: House): ZoneModel {
   }
   const heights = new Map(levels.map((l) => [l.id, l.height]))
   // A wall against soil is covered up to garden level; what sticks out above it faces outside air.
+  const levelIndex = new Map(levels.map((l, i) => [l.id, i]))
+  const shapes = roofShapes(house)
+  const roofAt = roofLookup(house, shapes)
   const soilHeights = new Map(levels.map((l) => [l.id, l.basement ? basementDepth(l) : l.height]))
 
   for (const w of walls) {
@@ -376,13 +379,17 @@ export function detectZones(house: House): ZoneModel {
       zoneAt(model, w.levelId, { x: p.x + n.x * probe, y: p.y + n.y * probe }),
       zoneAt(model, w.levelId, { x: p.x - n.x * probe, y: p.y - n.y * probe }),
     ]
+    // Under a roof that starts below the ceiling, walls stop at the slope.
+    const heightAt = (p: Vec2) => (roofAt && !soilH ? Math.min(h, roofAt(levelIndex.get(w.levelId)!, p)?.height ?? h) : h)
     const samples = Math.max(2, Math.ceil(L / (cell * 0.5)))
     const dl = L / samples
     for (let k = 0; k < samples; k++) {
-      const [za, zb] = sides(pointOnWall(w, ((k + 0.5) / samples) * L))
+      const at = pointOnWall(w, ((k + 0.5) / samples) * L)
+      const [za, zb] = sides(at)
       if (za < 0 || zb < 0 || za === zb) continue
       for (const z of [za, zb]) if (z >= 1 && !rooms[z - 1].wallIds.includes(w.id)) rooms[z - 1].wallIds.push(w.id)
-      const area = dl * h
+      const wallH = heightAt(at)
+      const area = dl * wallH
       if (za === OUTSIDE || zb === OUTSIDE) {
         const room = (za === OUTSIDE ? zb : za) - 1
         const put = (key: string, boundary: Boundary, height: number, length: number) => {
@@ -391,7 +398,7 @@ export function detectZones(house: House): ZoneModel {
           c.length! += length
           ext.set(key, c)
         }
-        put(`${room}|${w.id}`, w.exposure, soilH || h, dl)
+        put(`${room}|${w.id}`, w.exposure, soilH || wallH, dl)
         if (soilH && h - soilH > 0.01) put(`${room}|${w.id}|above`, 'outside', h - soilH, 0)
       } else link(za - 1, zb - 1, area, area * (w.open ? OPEN_DIVISION_U : w.uValue), false)
     }
@@ -401,7 +408,7 @@ export function detectZones(house: House): ZoneModel {
       const span = openingSpan(w, o)
       const [za, zb] = sides(pointOnWall(w, span.center))
       if (za < 0 || zb < 0 || za === zb) continue
-      const oh = Math.max(0, Math.min(o.height, h - o.sill))
+      const oh = Math.max(0, Math.min(o.height, heightAt(pointOnWall(w, span.center)) - o.sill))
       const area = (span.end - span.start) * oh
       if (area <= 0) continue
       if (za === OUTSIDE || zb === OUTSIDE) {
@@ -440,7 +447,8 @@ export function detectZones(house: House): ZoneModel {
 
   // Vertical contacts between stacked levels; roof-exposed cells are matched to the roof section above them.
   const cellArea = cell * cell
-  const shapes = roofShapes(house)
+  /** room → Σ area × (slope factor − 1) over the cells under a slope */
+  const sloped = new Map<number, number>()
   /** per section index: room index → covered roof area, m² */
   const covered = shapes.map(() => new Map<number, number>())
   /** per section index: room index → weight of cells near each end wall (to give gables to the rooms at that end) */
@@ -464,11 +472,20 @@ export function detectZones(house: House): ZoneModel {
       else if (below[k] >= 1) link(z - 1, below[k] - 1, cellArea, cellArea * floorBelowU(house, levels[li - 1]), true)
       if (!above || above[k] === OUTSIDE || above[k] === VOID) {
         room.roofArea += cellArea
-        if (levelShapes.length) {
+        if (levelShapes.length || roofAt) {
           const i = k % nx
           const px = minX + (i + 0.5) * cell
           const py = minY + ((k - i) / nx + 0.5) * cell
-          const hit = levelShapes.find(({ sh }) => px >= sh.x0 && px <= sh.x1 && py >= sh.y0 && py <= sh.y1)
+          let hit = levelShapes.find(({ sh }) => px >= sh.x0 && px <= sh.x1 && py >= sh.y0 && py <= sh.y1)
+          const over = roofAt?.(li, { x: px, y: py })
+          if (over) {
+            // The ceiling follows the slope: all the way up, or until a flat ceiling at the floor's own height.
+            const sh = shapes[over.index]
+            hit = { sh, si: over.index }
+            const open = sh.insulation === 'slope' && sh.type !== 'flat'
+            room.volume += cellArea * ((open ? over.height : Math.min(level.height, over.height)) - level.height)
+            if (open || over.height < level.height) bump(sloped, z - 1, cellArea * (over.factor - 1))
+          }
           if (hit) {
             covered[hit.si].set(z - 1, (covered[hit.si].get(z - 1) ?? 0) + cellArea)
             // Cells within 1.5 m of an end wall belong to that end.
@@ -528,21 +545,25 @@ export function detectZones(house: House): ZoneModel {
 
   // Rooms that go up into a heated sloped roof section: more volume, more roof surface, gable walls.
   // Roof area not under any section stays a flat roof (factor 1).
-  const sloped = new Map<number, number>() // room → Σ area × slope factor over covered cells
   shapes.forEach((sh, si) => {
     if (sh.type === 'flat' || sh.insulation !== 'slope') return
     const byRoom = covered[si]
     const total = [...byRoom.values()].reduce((a, v) => a + v, 0)
     if (!total) return
     const avgU = exteriorWallU(rooms, sh.levelId, house.building.newWallU)
-    for (const [ri, area] of byRoom) {
-      rooms[ri].volume += area * sh.avgExtraHeight
-      sloped.set(ri, (sloped.get(ri) ?? 0) + area * (sh.slopeFactor - 1))
-    }
+    // (With a roof lookup, volume and surface were added up cell by cell above.)
+    if (!roofAt)
+      for (const [ri, area] of byRoom) {
+        rooms[ri].volume += area * sh.avgExtraHeight
+        bump(sloped, ri, area * (sh.slopeFactor - 1))
+      }
     // Each end wall goes to the rooms along that end, with its own boundary and U-value.
     const section = house.roofs.find((x) => x.id === sh.id)
     for (const end of roofGeometry(sh).ends) {
       const cfg = section?.ends?.[end.key]
+      // An end inside another section, as where two wings meet, is no outside wall.
+      const middle = end.poly.reduce((a, p) => ({ x: a.x + p[0] / end.poly.length, y: a.y + p[2] / end.poly.length }), { x: 0, y: 0 })
+      if (roofAt && roofAt(levelIndex.get(sh.levelId)!, middle)?.index !== si) continue
       const weights = nearEnd[si][end.key].size ? nearEnd[si][end.key] : byRoom
       const wTotal = [...weights.values()].reduce((a, v) => a + v, 0)
       if (!wTotal) continue
@@ -564,11 +585,23 @@ export function detectZones(house: House): ZoneModel {
     const z = zoneAt(model, g.sh.levelId, { x, y })
     return z >= 1 ? rooms[z - 1] : null
   }
+  /** The same where roofs can start below the ceiling: the first room down from the roof whose ceiling is the slope itself. */
+  const underSlope = (roofId: string, x: number, y: number) => {
+    const g = geos.get(roofId)
+    if (!g || !roofAt) return under(roofId, x, y)
+    for (let li = levelIndex.get(g.sh.levelId)!; li >= 0; li--) {
+      const z = zoneAt(model, levels[li].id, { x, y })
+      if (z < 1) continue
+      const over = roofAt(li, { x, y })
+      return over && shapes[over.index].id === roofId && (g.sh.insulation === 'slope' || g.sh.type === 'flat' || over.height < levels[li].height) ? rooms[z - 1] : null
+    }
+    return null
+  }
   for (const w of house.roofWindows ?? []) {
     const f = geos.get(w.roofId)?.geo.faces[w.face]
     if (!f) continue
     const c = facePoint(f, w.u + w.width / 2, w.v + w.height / 2)
-    const room = under(w.roofId, c[0], c[2])
+    const room = underSlope(w.roofId, c[0], c[2])
     if (!room) continue
     const area = w.width * w.height
     room.roofCut += area
@@ -579,7 +612,9 @@ export function detectZones(house: House): ZoneModel {
     const g = f && dormerGeometry(d, f)
     if (!f || !g) continue
     const c = facePoint(f, d.u + d.width / 2, d.v + (g.cutArea / d.width) / 2)
-    const room = under(d.roofId, c[0], c[2])
+    // A dormer in front of a low wall opens into the room behind that wall.
+    const back = facePoint(f, d.u + d.width / 2, d.v + (g.cutArea / d.width) * 0.9)
+    const room = underSlope(d.roofId, c[0], c[2]) ?? (roofAt ? underSlope(d.roofId, back[0], back[2]) : null)
     if (!room) continue
     const glass = g.frontArea * d.glazing
     room.volume += g.volume

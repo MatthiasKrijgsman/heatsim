@@ -254,6 +254,12 @@ export interface RoofSection {
   eaves: number
   /** slope: heated attic under this roof; ceiling: insulated ceiling with a cold loft */
   insulation: 'slope' | 'ceiling'
+  /** how far the roof starts below the top of the floor's walls, metres: rooms under it get low side walls and sloped ceilings */
+  drop?: number
+  /** gable and hip: width of a flat top where the ridge would be, metres */
+  flatTop?: number
+  /** gable: share of the height at either end of the ridge that slopes back instead of being wall (0–1) */
+  halfHip?: { a?: number; b?: number }
   /** settings for the walls closing the roof: gable triangles at either end (a, b) and a shed roof's tall wall (high) */
   ends?: Partial<Record<RoofEndKey, RoofEndWall>>
 }
