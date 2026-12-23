@@ -154,7 +154,7 @@ describe('the store', () => {
 })
 
 describe('Build and Results', () => {
-  beforeEach(() => store().loadSample())
+  beforeEach(() => store().loadHouse(sampleHouse()))
   it('Results drops the tool, the selection and roof editing', () => {
     store().setEditRoof(true)
     store().setTool('pv')
@@ -166,7 +166,7 @@ describe('Build and Results', () => {
       () => store().setTool('wall'),
       () => store().select({ kind: 'wall', id: store().house.walls[0].id }),
       () => store().setPanelTab('simulation'),
-      () => store().loadSample(),
+      () => store().loadHouse(sampleHouse()),
     ]
     for (const edit of edits) {
       store().setScreen('results')

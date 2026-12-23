@@ -8,9 +8,11 @@ import { Hud } from './ui/Hud'
 import { AddMenu, useAddMenu } from './ui/AddMenu'
 import { ADD_ITEMS, runAddItem } from './ui/addItems'
 import { StartDialog } from './ui/StartDialog'
+import { HousesDialog } from './ui/HousesDialog'
 import { DecideDialog } from './ui/DecideDialog'
 import { ReportDialog } from './ui/ReportDialog'
 import { useStore } from './store/useStore'
+import { useLibrary } from './store/useLibrary'
 import { floorSelection } from './model/edit'
 
 /** Keys that also work in Results. */
@@ -20,9 +22,18 @@ function useShortcuts() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement
-      if (target.closest('input, textarea, select, [contenteditable]')) return
       const s = useStore.getState()
       const mod = e.metaKey || e.ctrlKey
+      if (mod && !e.shiftKey && !e.altKey && (e.key.toLowerCase() === 's' || e.key.toLowerCase() === 'o')) {
+        e.preventDefault()
+        // Take along what is being typed.
+        ;(document.activeElement as HTMLElement | null)?.blur?.()
+        if (e.key.toLowerCase() === 's') useLibrary.getState().save()
+        else s.setDialog('houses')
+        return
+      }
+      // The house list has nothing to do with what is selected in the scene.
+      if (s.dialog === 'houses' || target.closest('input, textarea, select, [contenteditable]')) return
       if (mod && e.key.toLowerCase() === 'z') {
         e.preventDefault()
         if (e.shiftKey) s.redo()
@@ -126,6 +137,7 @@ export default function App() {
         {building ? <RightPanel /> : <ResultsPanel />}
       </div>
       {dialog === 'start' && <StartDialog />}
+      {dialog === 'houses' && <HousesDialog />}
       {dialog === 'decide' && <DecideDialog />}
       {dialog === 'report' && <ReportDialog />}
     </div>

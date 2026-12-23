@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 import * as THREE from 'three'
 import { Canvas, useThree } from '@react-three/fiber'
 import { Grid, OrbitControls, OrthographicCamera, PerspectiveCamera } from '@react-three/drei'
+import { useLibrary } from '../store/useLibrary'
 import { useStore } from '../store/useStore'
 import { Floors } from './Floors'
 import { Devices, Obstacles, Stairs } from './Devices'
@@ -130,6 +131,7 @@ function LevelBelowGhost() {
 }
 
 export function Scene() {
+  const houseId = useLibrary((s) => s.currentId)
   const gridSize = useStore((s) => s.gridSize)
   const tool = useStore((s) => s.tool)
   const select = useStore((s) => s.select)
@@ -149,7 +151,8 @@ export function Scene() {
         if (e.button === 0 && useStore.getState().tool === 'select' && !e.shiftKey) select(null)
       }}
     >
-      <Cameras />
+      {/* Another house is framed anew. */}
+      <Cameras key={houseId} />
       <SunLight />
       {/* The garden hides the basement under it: this plane only writes depth, so the page background stays. */}
       {ground > 0 && view === '3d' && (

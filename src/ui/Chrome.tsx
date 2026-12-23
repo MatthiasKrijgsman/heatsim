@@ -1,7 +1,6 @@
-import { useRef } from 'react'
-import { AppWindow, Box, ChartLine, DoorOpen, Download, FilePlus2, FileText, Grid2x2, MousePointer2, PenLine, Pencil, Redo2, Scale, Square, Undo2, Upload } from 'lucide-react'
-import { HOUSE_VERSION, useStore, type Tool } from '../store/useStore'
-import type { House } from '../model/types'
+import { AppWindow, Box, ChartLine, DoorOpen, FileText, FolderOpen, Grid2x2, MousePointer2, PenLine, Pencil, Redo2, Scale, Square, Undo2 } from 'lucide-react'
+import { useLibrary } from '../store/useLibrary'
+import { useStore, type Tool } from '../store/useStore'
 import { IconButton, NameInput, Segmented } from './controls'
 import { AddButton } from './AddMenu'
 
@@ -26,30 +25,6 @@ export function TopBar() {
   const screen = useStore((s) => s.screen)
   const setScreen = useStore((s) => s.setScreen)
   const setDialog = useStore((s) => s.setDialog)
-  const loadHouse = useStore((s) => s.loadHouse)
-  const fileRef = useRef<HTMLInputElement>(null)
-
-  const exportJSON = () => {
-    const h = useStore.getState().house
-    const blob = new Blob([JSON.stringify(h, null, 2)], { type: 'application/json' })
-    const a = document.createElement('a')
-    a.href = URL.createObjectURL(blob)
-    a.download = `${h.name.replace(/[^\w-]+/g, '_') || 'house'}.heatsim.json`
-    a.click()
-    URL.revokeObjectURL(a.href)
-  }
-  const importJSON = async (f: File) => {
-    try {
-      const h = JSON.parse(await f.text()) as House
-      if (!h || typeof h !== 'object' || !Array.isArray(h.walls)) throw new Error('Not a HeatSim file')
-      const v = h.version ?? 1
-      if (!Number.isInteger(v) || v < 1) throw new Error('Not a HeatSim file')
-      if (v > HOUSE_VERSION) throw new Error(`This file was saved by a newer version of HeatSim (format ${v}; this app reads up to ${HOUSE_VERSION})`)
-      loadHouse(h)
-    } catch (e) {
-      alert(`Could not open file: ${(e as Error).message}`)
-    }
-  }
 
   return (
     <header className="topbar">
@@ -58,7 +33,11 @@ export function TopBar() {
         <span>HeatSim</span>
       </div>
       <div className="topbar__divider" />
-      <NameInput className="topbar__name" value={name} onChange={rename} label="Project name" />
+      <button className="btn btn--with-icon" onClick={() => setDialog('houses')} data-tip="Open, copy or start a house  ⌘O">
+        <FolderOpen size={14} /> My houses
+      </button>
+      <NameInput className="topbar__name" value={name} onChange={rename} label="House name" />
+      <SaveStatus />
       <div className="topbar__group">
         <IconButton icon={<Undo2 size={16} />} label="Undo" shortcut="⌘Z" onClick={undo} disabled={!canUndo} variant="ghost" />
         <IconButton icon={<Redo2 size={16} />} label="Redo" shortcut="⇧⌘Z" onClick={redo} disabled={!canRedo} variant="ghost" />
@@ -89,24 +68,23 @@ export function TopBar() {
           <Scale size={14} /> Compare and improve
         </button>
         <IconButton icon={<FileText size={16} />} label="Report to print" onClick={() => setDialog('report')} variant="ghost" />
-        <div className="topbar__divider" />
-        <IconButton icon={<FilePlus2 size={16} />} label="New house" onClick={() => setDialog('start')} variant="ghost" />
-        <IconButton icon={<Upload size={16} />} label="Open a file" onClick={() => fileRef.current?.click()} variant="ghost" />
-        <IconButton icon={<Download size={16} />} label="Save to a file" onClick={exportJSON} variant="ghost" />
-        <input
-          ref={fileRef}
-          type="file"
-          accept=".json,application/json"
-          hidden
-          onChange={(e) => {
-            const f = e.target.files?.[0]
-            if (f) importJSON(f)
-            e.target.value = ''
-          }}
-        />
       </div>
     </header>
   )
+}
+
+/** Whether the last edit is in the browser's storage. Says nothing until there is something to save. */
+function SaveStatus() {
+  const status = useLibrary((s) => s.status)
+  const known = useLibrary((s) => s.houses.some((m) => m.id === s.currentId))
+  const setDialog = useStore((s) => s.setDialog)
+  if (status === 'failed')
+    return (
+      <button className="topbar__saved is-failed" onClick={() => setDialog('houses')} data-tip="The browser's storage is full. Click to solve it">
+        Not saved
+      </button>
+    )
+  return <span className="topbar__saved">{status === 'saving' ? 'Saving…' : known ? 'Saved' : ''}</span>
 }
 
 export function Toolbar() {

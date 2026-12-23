@@ -1,22 +1,25 @@
 import { useState } from 'react'
 import { Home, PenLine } from 'lucide-react'
-import { ERAS, STARTER_SHAPES, starterHouse, type StarterShape } from '../model/starters'
+import { emptyHouse, sampleHouse } from '../model/defaults'
+import { ERAS, STARTER_SHAPES, starterHouse, starterName, type StarterShape } from '../model/starters'
 import { sizeHeating } from '../sim/sizing'
+import { useLibrary } from '../store/useLibrary'
 import { useStore } from '../store/useStore'
-import { Modal, NumberField, SelectField } from './controls'
+import { Modal, NumberField, SelectField, TextField } from './controls'
+import { StorageNotice } from './HousesDialog'
 import { CLIMATE_PROFILES } from '../sim/climate'
 
 /** First screen and "New house": start from a common Dutch house, the sample or nothing. */
 export function StartDialog() {
   const setDialog = useStore((s) => s.setDialog)
-  const loadHouse = useStore((s) => s.loadHouse)
-  const loadSample = useStore((s) => s.loadSample)
-  const newHouse = useStore((s) => s.newHouse)
+  const add = useLibrary((s) => s.add)
   const current = useStore((s) => s.house.simulation)
   const [shape, setShape] = useState<StarterShape>('terraced')
   const [era, setEra] = useState('1975')
   const [size, setSize] = useState({ width: STARTER_SHAPES.terraced.width, depth: STARTER_SHAPES.terraced.depth })
   const [climate, setClimate] = useState(current.climateProfile)
+  /** null: named after the kind of house and its age */
+  const [name, setName] = useState<string | null>(null)
   const done = () => setDialog(null)
   const pick = (s: StarterShape) => {
     setShape(s)
@@ -24,6 +27,7 @@ export function StartDialog() {
   }
   return (
     <Modal title="Which house is it?" onClose={done}>
+      <StorageNotice />
       <div className="starter__shapes" role="radiogroup" aria-label="Kind of house">
         {(Object.keys(STARTER_SHAPES) as StarterShape[]).map((s) => (
           <button key={s} role="radio" aria-checked={shape === s} className={`starter__shape ${shape === s ? 'is-active' : ''}`} onClick={() => pick(s)}>
@@ -34,6 +38,9 @@ export function StartDialog() {
         ))}
       </div>
       <div className="starter__fields">
+        <div className="starter__name">
+          <TextField label="Name" value={name ?? starterName(shape, era)} onChange={setName} />
+        </div>
         <SelectField label="Built" value={era} options={ERAS.map((e) => ({ value: e.id, label: e.label }))} onChange={setEra} />
         <SelectField label="Climate" value={climate} options={CLIMATE_PROFILES.map((p) => ({ value: p.id, label: p.name }))} onChange={setClimate} />
         <NumberField label="Width" value={size.width} step={0.1} min={4} max={20} unit="m" onChange={(width) => setSize({ ...size, width })} />
@@ -44,7 +51,7 @@ export function StartDialog() {
         onClick={() => {
           const h = sizeHeating(starterHouse({ shape, era, ...size }))
           const p = CLIMATE_PROFILES.find((x) => x.id === climate)
-          loadHouse({ ...h, simulation: { ...h.simulation, climateProfile: climate, ...(p ? { latitude: p.latitude } : {}) } })
+          if (!add({ ...h, name: name ?? h.name, simulation: { ...h.simulation, climateProfile: climate, ...(p ? { latitude: p.latitude } : {}) } })) return
           useStore.getState().setResultsPeriod('annual')
           done()
         }}
@@ -56,7 +63,8 @@ export function StartDialog() {
         <button
           className="btn btn--with-icon"
           onClick={() => {
-            newHouse()
+            if (!add({ ...emptyHouse(), name: name ?? emptyHouse().name })) return
+            useStore.getState().setTool('wall')
             done()
           }}
         >
@@ -65,8 +73,7 @@ export function StartDialog() {
         <button
           className="btn btn--with-icon"
           onClick={() => {
-            loadSample()
-            done()
+            if (add(sampleHouse())) done()
           }}
         >
           <Home size={13} /> Look at the sample house

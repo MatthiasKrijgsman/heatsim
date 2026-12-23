@@ -72,6 +72,8 @@ kbd {
 }
 .topbar__name:hover { background: var(--surface-2); }
 .topbar__name:focus { border-color: var(--accent); background: var(--surface); }
+.topbar__saved { min-width: 48px; border: 0; background: none; padding: 0; font-size: 11.5px; color: var(--text-3); text-align: left; position: relative; white-space: nowrap; }
+.topbar__saved.is-failed { color: #c62828; font-weight: 600; }
 .topbar__group { display: flex; gap: 2px; }
 .topbar__spacer { flex: 1; }
 .topbar__screen button { padding-inline: 14px; }
@@ -698,6 +700,39 @@ kbd {
 .starter__fields { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 24px; }
 .starter__other { display: flex; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border); }
 .starter__other .btn { flex: 1; }
+
+.starter__name { grid-column: 1 / -1; }
+.starter__name .field__input { flex: 1; max-width: none; }
+
+/* ---------- my houses ---------- */
+.houses { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 14px; }
+.houses__bar { display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
+.houses__search { flex: 1; max-width: 260px; display: flex; align-items: center; gap: 7px; height: 28px; padding: 0 9px; border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text-3); }
+.houses__search:focus-within { border-color: var(--accent); }
+.houses__search input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--text); }
+.houses__foot { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 34px; padding-top: 12px; border-top: 1px solid var(--border); font-size: 11.5px; color: var(--text-3); }
+.houses__deleted { display: inline-flex; align-items: center; gap: 8px; color: var(--text); }
+.houses__meter { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.houses__meter.is-high { color: var(--warn); font-weight: 600; }
+.houses__notice { display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--warn-soft); color: var(--warn); line-height: 1.45; }
+.houses__notice svg { flex: none; margin-top: 2px; }
+.houses__notice .btn { margin-left: 8px; color: var(--text); vertical-align: middle; }
+.houses__notice .btn svg { margin: 0; }
+.house-card { min-width: 0; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.house-card:hover { border-color: var(--border-strong); }
+.house-card.is-current { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.house-card__plan { position: relative; height: 132px; padding: 12px; border: 0; border-bottom: 1px solid var(--border); border-radius: 7px 7px 0 0; background: var(--surface-2); display: grid; place-items: center; }
+.house-card__plan:hover { background: var(--accent-soft); }
+.house-card__plan svg { width: 100%; height: 108px; display: block; }
+.house-card__blank { font-size: 11.5px; color: var(--text-3); }
+.house-card__row strong { color: var(--accent); font-weight: 600; }
+.house-card__name { margin: 6px 6px 0; padding: 3px 5px; min-width: 0; border: 1px solid transparent; border-radius: 5px; background: none; font-weight: 600; outline: none; text-overflow: ellipsis; }
+.house-card__name:hover { background: var(--surface-2); }
+.house-card__name:focus { border-color: var(--accent); background: var(--surface); }
+.house-card__row { display: flex; align-items: flex-end; justify-content: space-between; gap: 4px; padding: 0 6px 8px 12px; }
+.house-card__row small { font-size: 11px; line-height: 1.5; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.house-card__actions { display: flex; flex: none; }
+.house-card__actions .icon-btn { width: 24px; height: 24px; }
 
 .compare { overflow-x: auto; }
 .compare table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }

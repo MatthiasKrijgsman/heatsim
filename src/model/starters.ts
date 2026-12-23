@@ -52,6 +52,11 @@ interface RoomPlan {
   at: Vec2
 }
 
+export function starterName(shape: StarterShape, era: string): string {
+  const built = (ERAS.find((e) => e.id === era) ?? ERAS[3]).label.toLowerCase()
+  return shape === 'apartment' ? `Apartment, ${built}` : `${STARTER_SHAPES[shape].label} house, ${built}`
+}
+
 export function starterHouse(o: StarterOptions): House {
   const era = ERAS.find((e) => e.id === o.era) ?? ERAS[3]
   const h = emptyHouse()
@@ -59,8 +64,7 @@ export function starterHouse(o: StarterOptions): House {
   const D = Math.max(5, Math.min(20, o.depth))
   const flat = o.shape === 'apartment'
   const thickness = era.wallU > 1 ? 0.27 : era.wallU > 0.5 ? 0.3 : era.wallU > 0.3 ? 0.33 : 0.38
-  h.name = `${STARTER_SHAPES[o.shape].label} house, ${era.label.toLowerCase()}`
-  if (flat) h.name = `Apartment, ${era.label.toLowerCase()}`
+  h.name = starterName(o.shape, era.id)
   h.building = {
     ...h.building,
     roofU: era.roofU,

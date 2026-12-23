@@ -307,6 +307,7 @@ export function NameInput({ value, onChange, className, label }: { value: string
   return (
     <input
       className={className}
+      data-name-input
       value={text}
       spellCheck={false}
       aria-label={label}
@@ -336,6 +337,8 @@ export function Modal({ title, onClose, children, wide, actions }: { title: stri
     ref.current?.focus()
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        // Escape in a name only takes back what was typed.
+        if ((e.target as HTMLElement).matches?.('[data-name-input]')) return
         e.stopImmediatePropagation()
         close.current()
       } else if (!(e.target as HTMLElement).closest?.('.modal')) e.stopImmediatePropagation()

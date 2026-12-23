@@ -6,16 +6,17 @@ import type { AnnualTotals } from '../sim/annual'
 import type { AnnualJob, AnnualReply } from '../sim/annual.worker'
 import type { BillFit, BillTarget } from '../sim/upgrades'
 import { withoutImages } from './useAnnual'
+import { read, variantsKey, write } from './houseStorage'
+import { useLibrary } from './useLibrary'
 import { normalize, useStore } from './useStore'
 
-/** A saved copy of the house to compare with. */
+/** A saved copy of the house to compare with. Every house in the library has its own. */
 export interface Variant {
   id: string
   name: string
   house: House
 }
 
-const STORAGE_KEY = 'heatsim.variants.v1'
 export const MAX_VARIANTS = 6
 
 interface VariantState {
@@ -29,9 +30,9 @@ interface VariantState {
   open: (id: string) => void
 }
 
-function load(): Variant[] {
+function load(houseId: string): Variant[] {
   try {
-    const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '[]') as Variant[]
+    const raw = JSON.parse(read(variantsKey(houseId)) ?? '[]') as Variant[]
     return Array.isArray(raw) ? raw.filter((v) => v?.house && Array.isArray(v.house.walls)).map((v) => ({ ...v, house: normalize(v.house) })) : []
   } catch {
     return []
@@ -58,19 +59,15 @@ export function inCurrentConditions(v: House, now: House): House {
 
 export const useVariants = create<VariantState>()((set, get) => {
   const save = (variants: Variant[]) => {
-    let saved = true
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(variants))
-    } catch {
-      saved = false
-    }
-    set({ variants, saved })
+    set({ variants, saved: write(variantsKey(useLibrary.getState().currentId), JSON.stringify(variants)) })
   }
   return {
-    variants: load(),
+    variants: load(useLibrary.getState().currentId),
     saved: true,
     add: (name) => {
       if (get().variants.length >= MAX_VARIANTS) return
+      // The variants belong to a saved house.
+      useLibrary.getState().save()
       save([...get().variants, { id: uid('v'), name, house: slim(useStore.getState().house) }])
     },
     rename: (id, name) => save(get().variants.map((v) => (v.id === id ? { ...v, name } : v))),
@@ -79,9 +76,14 @@ export const useVariants = create<VariantState>()((set, get) => {
       const v = get().variants.find((x) => x.id === id)
       if (!v) return
       const now = useStore.getState().house
-      useStore.getState().loadHouse({ ...inCurrentConditions(v.house, now), upgradeCosts: { ...now.upgradeCosts, ...v.house.upgradeCosts } })
+      useStore.getState().loadHouse({ ...inCurrentConditions(v.house, now), name: now.name, upgradeCosts: { ...now.upgradeCosts, ...v.house.upgradeCosts } })
     },
   }
+})
+
+// Another house brings its own variants.
+useLibrary.subscribe((s, prev) => {
+  if (s.currentId !== prev.currentId) useVariants.setState({ variants: load(s.currentId), saved: true })
 })
 
 /* ---------------- background jobs ---------------- */
